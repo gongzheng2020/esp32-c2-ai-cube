@@ -62,7 +62,8 @@ firmware/
 ├── sdkconfig.defaults   # 板级配置，优先级最高
 └── main/
     ├── CMakeLists.txt
-    ├── main.c           # app_main：姿态计算 + 30 fps 渲染循环
+    ├── main.c           # app_main：表情调度 + 30 fps 渲染循环
+    ├── robot_face.c/.h  # 表情绘制（矢量线条）
     ├── ssd1306.c/.h     # SSD1306 驱动、帧缓冲、画线、5x7 文字
     └── mpu6500.c/.h     # 软件 I2C + MPU6500 初始化与读数
 ```
@@ -71,7 +72,9 @@ firmware/
 
 - OLED 用硬件 I2C0，400 kHz，探测失败自动退回 100 kHz
 - C2 只有 **一个硬件 I2C**，MPU6500 用 GPIO 模拟（每帧只读 6 字节，开销可忽略）
-- 加速度倾角经一阶低通（`0.85/0.15`）后驱动立方体旋转；找不到 IMU 时退回时间驱动自转
+- 表情按精灵图的几何重绘成矢量线条（3 px 粗），比直接缩小位图更适合 1-bit 屏
+- 每 75 帧（2.5 s）换一个表情，每 96 帧眨一次眼（4 帧）
+- 倾角超过 0.6 rad（约 34°）时临时切到惊讶脸，松手后恢复
 - 软件 I2C 初始化前做一次总线恢复（9 个时钟 + STOP），避免从机拉住 SDA
 
 ## 开发环境
@@ -124,7 +127,8 @@ CONFIG_PARTITION_TABLE_SINGLE_APP=y  # 单 app 分区，OTA 时再改
 
 ## 路线图
 
-- [x] OLED 显示线框立方体
+- [x] OLED 线框立方体（已由表情动画替代，代码见 git 历史）
 - [x] MPU6500 倾斜跟随
+- [x] 机器人表情动画（复刻自 `assets/codex-spritesheet-v6.webp`）
 - [ ] Wi-Fi / BLE
 - [ ] QMC5883L 偏航角（磁力计）
