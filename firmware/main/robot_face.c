@@ -21,6 +21,13 @@ static void tline(int x0, int y0, int x1, int y1)
     }
 }
 
+static void polyline(const int (*pts)[2], int n, int cx, int cy)
+{
+    for (int i = 0; i + 1 < n; i++) {
+        tline(cx + pts[i][0], cy + pts[i][1], cx + pts[i + 1][0], cy + pts[i + 1][1]);
+    }
+}
+
 static void chevron_right(int cx, int cy)
 {
     tline(cx - CHEV_HW, cy - CHEV_HH, cx + CHEV_HW, cy);
@@ -38,16 +45,38 @@ static void underline(int cx, int cy)
     tline(cx - MOUTH_HW, cy, cx + MOUTH_HW, cy);
 }
 
-// 圆弧近似：半径 20，取 30°~150° 的 7 个点
-static void smile(int cx, int cy)
+// ⌣ 闭眼笑的眼睛
+static void u_eye(int cx, int cy)
 {
-    static const int arc[7][2] = {
-        {17, 10}, {13, 15}, {7, 19}, {0, 20}, {-7, 19}, {-13, 15}, {-17, 10},
+    static const int pts[5][2] = {
+        {-13, -6}, {-8, 1}, {0, 4}, {8, 1}, {13, -6},
     };
-    for (int i = 0; i < 6; i++) {
-        tline(cx + arc[i][0], cy - 8 + arc[i][1],
-              cx + arc[i + 1][0], cy - 8 + arc[i + 1][1]);
-    }
+    polyline(pts, 5, cx, cy);
+}
+
+// ^ 开心时的眼睛
+static void caret(int cx, int cy)
+{
+    tline(cx - CHEV_HW, cy + 6, cx, cy - 14);
+    tline(cx, cy - 14, cx + CHEV_HW, cy + 6);
+}
+
+// ~ 得意的嘴
+static void wave_mouth(int cx, int cy)
+{
+    static const int pts[5][2] = {
+        {-13, 0}, {-7, -5}, {0, 0}, {7, 5}, {13, 0},
+    };
+    polyline(pts, 5, cx, cy);
+}
+
+// ≈ 晕眩的眼睛
+static void squiggle(int cx, int cy)
+{
+    static const int pts[5][2] = {
+        {-13, -4}, {-7, 4}, {0, -4}, {7, 4}, {13, -4},
+    };
+    polyline(pts, 5, cx, cy);
 }
 
 static void bar(int cx, int cy)
@@ -61,61 +90,66 @@ static void cross(int cx, int cy)
     tline(cx + 16, cy - 16, cx - 16, cy + 16);
 }
 
-static void caret(int cx, int cy)
-{
-    tline(cx - CHEV_HW, cy + 6, cx, cy - 14);
-    tline(cx, cy - 14, cx + CHEV_HW, cy + 6);
-}
-
 void robot_face_draw(robot_expr_t expr, bool blink)
 {
-    bool can_blink = (expr == ROBOT_EXPR_NEUTRAL || expr == ROBOT_EXPR_HAPPY ||
-                      expr == ROBOT_EXPR_SQUINT);
-
-    // 左符号
-    if (can_blink && blink) {
-        underline(LX, CY);
-    } else {
-        switch (expr) {
-        case ROBOT_EXPR_WINK:
-            caret(LX, CY);
-            break;
-        case ROBOT_EXPR_SURPRISED:
-            bar(LX, CY);
-            break;
-        case ROBOT_EXPR_DEAD:
-            cross(LX, CY);
-            break;
-        case ROBOT_EXPR_SLEEPY:
-            underline(LX, CY);
-            break;
-        default:
-            chevron_right(LX, CY);
-            break;
-        }
-    }
-
-    // 右符号
     switch (expr) {
     case ROBOT_EXPR_NEUTRAL:
-    case ROBOT_EXPR_WINK:
+        if (blink) {
+            underline(LX, CY);
+        } else {
+            chevron_right(LX, CY);
+        }
         underline(RX, CY + 10);
         break;
+
     case ROBOT_EXPR_HAPPY:
-        smile(RX, CY);
+        caret(LX, CY);
+        caret(RX, CY);
         break;
-    case ROBOT_EXPR_SQUINT:
+
+    case ROBOT_EXPR_LAUGH:
+        u_eye(LX, CY);
+        u_eye(RX, CY);
+        break;
+
+    case ROBOT_EXPR_SMUG:
+        if (blink) {
+            underline(LX, CY);
+        } else {
+            chevron_right(LX, CY);
+        }
+        wave_mouth(RX, CY + 6);
+        break;
+
+    case ROBOT_EXPR_LEFT:
+        underline(LX, CY + 10);
         chevron_left(RX, CY);
         break;
+
+    case ROBOT_EXPR_SQUINT:
+        if (blink) {
+            underline(LX, CY);
+        } else {
+            chevron_right(LX, CY);
+        }
+        chevron_left(RX, CY);
+        break;
+
     case ROBOT_EXPR_SURPRISED:
+        bar(LX, CY);
         bar(RX, CY);
         break;
+
     case ROBOT_EXPR_DEAD:
+        cross(LX, CY);
         cross(RX, CY);
         break;
-    case ROBOT_EXPR_SLEEPY:
-        underline(RX, CY);
+
+    case ROBOT_EXPR_DIZZY:
+        squiggle(LX, CY);
+        squiggle(RX, CY);
         break;
+
     default:
         break;
     }

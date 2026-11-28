@@ -26,12 +26,13 @@ static const char *TAG = "cube";
 
 // 循环播放的表情
 static const robot_expr_t k_cycle[] = {
-    ROBOT_EXPR_NEUTRAL, ROBOT_EXPR_HAPPY,  ROBOT_EXPR_SQUINT,
-    ROBOT_EXPR_SURPRISED, ROBOT_EXPR_DEAD, ROBOT_EXPR_WINK,
-    ROBOT_EXPR_SLEEPY,
+    ROBOT_EXPR_NEUTRAL,   ROBOT_EXPR_HAPPY, ROBOT_EXPR_LAUGH,
+    ROBOT_EXPR_SMUG,      ROBOT_EXPR_LEFT,  ROBOT_EXPR_SQUINT,
+    ROBOT_EXPR_SURPRISED, ROBOT_EXPR_DEAD,  ROBOT_EXPR_DIZZY,
 };
 static const char *k_names[] = {
-    "neutral", "happy", "squint", "surprised", "dead", "wink", "sleepy",
+    "neutral", "happy", "laugh", "smug", "left",
+    "squint", "surprised", "dead", "dizzy",
 };
 
 #define CYCLE_LEN (sizeof(k_cycle) / sizeof(k_cycle[0]))

@@ -2,15 +2,17 @@
 
 #include <stdbool.h>
 
-/** Codex 小机器人的表情 */
+/** Codex 小机器人的表情（对应精灵图里的 9 种脸） */
 typedef enum {
     ROBOT_EXPR_NEUTRAL,   // > _
-    ROBOT_EXPR_HAPPY,     // > ◡
+    ROBOT_EXPR_HAPPY,     // ^ ^
+    ROBOT_EXPR_LAUGH,     // ⌣ ⌣  闭眼笑
+    ROBOT_EXPR_SMUG,      // > ~
+    ROBOT_EXPR_LEFT,      // _ <  往左看
     ROBOT_EXPR_SQUINT,    // > <
     ROBOT_EXPR_SURPRISED, // | |
     ROBOT_EXPR_DEAD,      // x x
-    ROBOT_EXPR_WINK,      // ^ _
-    ROBOT_EXPR_SLEEPY,    // - -
+    ROBOT_EXPR_DIZZY,     // ≈ ≈  晕
     ROBOT_EXPR_COUNT,
 } robot_expr_t;
 
