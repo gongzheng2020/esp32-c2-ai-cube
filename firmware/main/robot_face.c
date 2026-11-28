@@ -2,60 +2,64 @@
 
 #include "ssd1306.h"
 
-// 左右符号中心
-#define LX 44
-#define RX 88
-#define CY 32
+// 左右符号中心：尽量贴边，眼距拉满
+#define LX 23
+#define RX 104
+#define CY 31
 
-// 3 px 粗的线
+#define CHEV_HW 20 // 人字形半宽
+#define CHEV_HH 27 // 人字形半高
+#define MOUTH_HW 20
+#define THICK 4
+
+// 粗线：按 4 px 描边
 static void tline(int x0, int y0, int x1, int y1)
 {
-    ssd1306_line(x0, y0, x1, y1);
-    ssd1306_line(x0 + 1, y0, x1 + 1, y1);
-    ssd1306_line(x0, y0 + 1, x1, y1 + 1);
-    ssd1306_line(x0 + 2, y0, x1 + 2, y1);
-    ssd1306_line(x0, y0 + 2, x1, y1 + 2);
+    for (int i = 0; i < THICK; i++) {
+        ssd1306_line(x0 + i, y0, x1 + i, y1);
+        ssd1306_line(x0, y0 + i, x1, y1 + i);
+    }
 }
 
 static void chevron_right(int cx, int cy)
 {
-    tline(cx - 12, cy - 20, cx + 12, cy);
-    tline(cx + 12, cy, cx - 12, cy + 20);
+    tline(cx - CHEV_HW, cy - CHEV_HH, cx + CHEV_HW, cy);
+    tline(cx + CHEV_HW, cy, cx - CHEV_HW, cy + CHEV_HH);
 }
 
 static void chevron_left(int cx, int cy)
 {
-    tline(cx + 12, cy - 20, cx - 12, cy);
-    tline(cx - 12, cy, cx + 12, cy + 20);
+    tline(cx + CHEV_HW, cy - CHEV_HH, cx - CHEV_HW, cy);
+    tline(cx - CHEV_HW, cy, cx + CHEV_HW, cy + CHEV_HH);
 }
 
 static void underline(int cx, int cy)
 {
-    tline(cx - 13, cy, cx + 13, cy);
+    tline(cx - MOUTH_HW, cy, cx + MOUTH_HW, cy);
 }
 
 static void smile(int cx, int cy)
 {
-    tline(cx - 14, cy - 1, cx - 6, cy + 6);
-    tline(cx - 6, cy + 6, cx + 6, cy + 6);
-    tline(cx + 6, cy + 6, cx + 14, cy - 1);
+    tline(cx - MOUTH_HW, cy - 3, cx - MOUTH_HW / 3, cy + 6);
+    tline(cx - MOUTH_HW / 3, cy + 6, cx + MOUTH_HW / 3, cy + 6);
+    tline(cx + MOUTH_HW / 3, cy + 6, cx + MOUTH_HW, cy - 3);
 }
 
 static void bar(int cx, int cy)
 {
-    tline(cx, cy - 18, cx, cy + 16);
+    tline(cx, cy - 28, cx, cy + 28);
 }
 
 static void cross(int cx, int cy)
 {
-    tline(cx - 11, cy - 11, cx + 11, cy + 11);
-    tline(cx + 11, cy - 11, cx - 11, cy + 11);
+    tline(cx - 16, cy - 16, cx + 16, cy + 16);
+    tline(cx + 16, cy - 16, cx - 16, cy + 16);
 }
 
 static void caret(int cx, int cy)
 {
-    tline(cx - 12, cy + 6, cx, cy - 8);
-    tline(cx, cy - 8, cx + 12, cy + 6);
+    tline(cx - CHEV_HW, cy + 6, cx, cy - 14);
+    tline(cx, cy - 14, cx + CHEV_HW, cy + 6);
 }
 
 void robot_face_draw(robot_expr_t expr, bool blink)
@@ -90,7 +94,7 @@ void robot_face_draw(robot_expr_t expr, bool blink)
     switch (expr) {
     case ROBOT_EXPR_NEUTRAL:
     case ROBOT_EXPR_WINK:
-        underline(RX, CY + 8);
+        underline(RX, CY + 10);
         break;
     case ROBOT_EXPR_HAPPY:
         smile(RX, CY);
