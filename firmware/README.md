@@ -2,7 +2,7 @@
 
 自制 ESP32-C2 桌面小方块：主板（USB / 充电 / 蜂鸣器 / OLED 接口）+ 模组板（ESP8684H2 + MPU6500 + QMC5883L）。
 
-当前固件是 ESP-IDF 环境下的冒烟测试：打印芯片信息，每秒输出一次心跳和剩余堆内存。
+当前固件在 128x64 OLED 上绘制线框立方体，并根据 MPU6500 的加速度倾角实时转动；找不到 IMU 时退回时间驱动的自转。
 
 ## 硬件
 
@@ -18,14 +18,15 @@
 | 设备 | 接口 | 引脚 | 地址 |
 | --- | --- | --- | --- |
 | OLED SSD1306 128x64 | I2C（硬件 I2C0） | SDA=GPIO5，SCL=GPIO4 | 0x3C |
-| MPU6500 | I2C（软件或第二路） | SDA=GPIO18，SCL=GPIO10 | 0x69（AD0 接 3V3） |
+| MPU6500 | I2C（软件模拟） | SDA=GPIO18，SCL=GPIO10 | 0x69（AD0 接 3V3） |
 | QMC5883L | 与 MPU6500 同总线 | 同上 | 0x0D |
 | 调试串口 | UART0 → CH340 | TX=GPIO20，RX=GPIO19 | 115200 |
 
 注意：
 
-- ESP32-C2 只有 **一个硬件 I2C**，两条总线不能同时用硬件 I2C。
+- ESP32-C2 只有 **一个硬件 I2C**：OLED 用硬件 I2C0，MPU6500 用 GPIO 模拟（每帧只读 6 字节，开销可忽略）。
 - IMU 那条总线在原理图上**没有外部上拉电阻**，依靠芯片内部上拉（约 45 kΩ）工作，长期稳定性建议补 4.7k~10k 上拉到 3V3。
+- 软件 I2C 初始化时先做一次总线恢复（9 个时钟 + STOP），否则上次传输被打断后从机会一直拉住 SDA，第一笔事务必定 NAK。
 - 模组板 12 针排针：3V3 / 3V3 / EN / P5 / BOOT / P4 / TX / P1 / RX / P0 / GND / GND。
 
 ## 环境
@@ -77,7 +78,9 @@ firmware/
 ├── sdkconfig.defaults   # 板级配置，优先级最高
 └── main/
     ├── CMakeLists.txt
-    └── main.c           # app_main：芯片信息 + 心跳
+    ├── main.c           # app_main：姿态计算 + 30 fps 渲染循环
+    ├── ssd1306.c/.h     # SSD1306 驱动、帧缓冲、画线、5x7 文字
+    └── mpu6500.c/.h     # 软件 I2C + MPU6500 初始化与读数
 hardware/                # 立创 EDA 工程、原理图、PCB 图
 ```
 
@@ -89,5 +92,5 @@ hardware/                # 立创 EDA 工程、原理图、PCB 图
 
 ## 后续
 
-- 用 `i2c_master` 驱动移植 OLED 立方体动画和 MPU6500 姿态跟随
-- 接入 Wi-Fi / BLE
+- 接入 Wi-Fi / BLE（C2 只有 BLE 5.0，没有经典蓝牙）
+- 磁力计 QMC5883L（0x0D，同一路 IMU 总线）做偏航角
