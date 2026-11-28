@@ -19,16 +19,23 @@
 #define IMU_SDA 18
 #define IMU_SCL 10
 
+// 1 = 审阅模式：逐个播放、不眨眼、不被倾斜打断
+#define REVIEW_MODE 1
+
 static const char *TAG = "cube";
 
 // 循环播放的表情
 static const robot_expr_t k_cycle[] = {
-    ROBOT_EXPR_NEUTRAL, ROBOT_EXPR_HAPPY,   ROBOT_EXPR_SQUINT,
-    ROBOT_EXPR_SURPRISED, ROBOT_EXPR_DEAD,  ROBOT_EXPR_WINK,
+    ROBOT_EXPR_NEUTRAL, ROBOT_EXPR_HAPPY,  ROBOT_EXPR_SQUINT,
+    ROBOT_EXPR_SURPRISED, ROBOT_EXPR_DEAD, ROBOT_EXPR_WINK,
     ROBOT_EXPR_SLEEPY,
+};
+static const char *k_names[] = {
+    "neutral", "happy", "squint", "surprised", "dead", "wink", "sleepy",
 };
 
 #define CYCLE_LEN (sizeof(k_cycle) / sizeof(k_cycle[0]))
+#define FRAMES_PER_EXPR 90 // 3 s
 
 void app_main(void)
 {
@@ -41,12 +48,13 @@ void app_main(void)
 
     bool imu_ok = mpu6500_init(IMU_SDA, IMU_SCL);
     if (!imu_ok) {
-        ESP_LOGW(TAG, "no imu, only expression loop");
+        ESP_LOGW(TAG, "no imu");
     }
 
     float roll = 0.0f;
     float pitch = 0.0f;
     uint32_t frames = 0;
+    size_t last_idx = CYCLE_LEN; // 保证第一帧会打印
     int64_t next_frame = esp_timer_get_time();
 
     while (true) {
@@ -70,14 +78,21 @@ void app_main(void)
             }
         }
 
-        robot_expr_t expr = k_cycle[(frames / 75) % CYCLE_LEN];
+        size_t idx = (frames / FRAMES_PER_EXPR) % CYCLE_LEN;
+        robot_expr_t expr = k_cycle[idx];
 
+#if !REVIEW_MODE
         // 大幅倾斜时换成惊讶脸
         if (fabsf(roll) > 0.6f || fabsf(pitch) > 0.6f) {
             expr = ROBOT_EXPR_SURPRISED;
         }
+#endif
 
+#if REVIEW_MODE
+        bool blink = false;
+#else
         bool blink = (frames % 96) < 4;
+#endif
 
         if (oled_ok) {
             ssd1306_clear();
@@ -87,10 +102,11 @@ void app_main(void)
             }
         }
 
-        frames++;
-        if (frames % 150 == 0) {
-            ESP_LOGI(TAG, "expr=%d roll=%.0f pitch=%.0f",
-                     (int)expr, roll * 57.2958f, pitch * 57.2958f);
+        if (idx != last_idx) {
+            last_idx = idx;
+            ESP_LOGI(TAG, "expr %d %s", (int)idx, k_names[idx]);
         }
+
+        frames++;
     }
 }

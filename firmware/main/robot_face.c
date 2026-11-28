@@ -38,11 +38,16 @@ static void underline(int cx, int cy)
     tline(cx - MOUTH_HW, cy, cx + MOUTH_HW, cy);
 }
 
+// 圆弧近似：半径 20，取 30°~150° 的 7 个点
 static void smile(int cx, int cy)
 {
-    tline(cx - MOUTH_HW, cy - 3, cx - MOUTH_HW / 3, cy + 6);
-    tline(cx - MOUTH_HW / 3, cy + 6, cx + MOUTH_HW / 3, cy + 6);
-    tline(cx + MOUTH_HW / 3, cy + 6, cx + MOUTH_HW, cy - 3);
+    static const int arc[7][2] = {
+        {17, 10}, {13, 15}, {7, 19}, {0, 20}, {-7, 19}, {-13, 15}, {-17, 10},
+    };
+    for (int i = 0; i < 6; i++) {
+        tline(cx + arc[i][0], cy - 8 + arc[i][1],
+              cx + arc[i + 1][0], cy - 8 + arc[i + 1][1]);
+    }
 }
 
 static void bar(int cx, int cy)
