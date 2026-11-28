@@ -1,0 +1,9 @@
+/home/gz/文档/esp32-c2-ai-cube/firmware/target/release/build/esp-metadata-generated/bfdae0d64f6372ed/out/esp_metadata_generated-bfdae0d64f6372ed.d: /home/gz/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/esp-metadata-generated-0.5.3/src/lib.rs /home/gz/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/esp-metadata-generated-0.5.3/src/_generated_esp32c2.rs /home/gz/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/esp-metadata-generated-0.5.3/src/_build_script_utils.rs
+
+/home/gz/文档/esp32-c2-ai-cube/firmware/target/release/build/esp-metadata-generated/bfdae0d64f6372ed/out/libesp_metadata_generated-bfdae0d64f6372ed.rlib: /home/gz/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/esp-metadata-generated-0.5.3/src/lib.rs /home/gz/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/esp-metadata-generated-0.5.3/src/_generated_esp32c2.rs /home/gz/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/esp-metadata-generated-0.5.3/src/_build_script_utils.rs
+
+/home/gz/文档/esp32-c2-ai-cube/firmware/target/release/build/esp-metadata-generated/bfdae0d64f6372ed/out/libesp_metadata_generated-bfdae0d64f6372ed.rmeta: /home/gz/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/esp-metadata-generated-0.5.3/src/lib.rs /home/gz/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/esp-metadata-generated-0.5.3/src/_generated_esp32c2.rs /home/gz/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/esp-metadata-generated-0.5.3/src/_build_script_utils.rs
+
+/home/gz/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/esp-metadata-generated-0.5.3/src/lib.rs:
+/home/gz/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/esp-metadata-generated-0.5.3/src/_generated_esp32c2.rs:
+/home/gz/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/esp-metadata-generated-0.5.3/src/_build_script_utils.rs:
