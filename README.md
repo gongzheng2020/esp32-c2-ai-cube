@@ -1,0 +1,130 @@
+# ESP32-C2 AI Cube
+
+一个自制的 ESP32-C2 桌面小方块：分体式设计，主板负责供电、充电、USB 串口和 OLED 接口，模组板集成 ESP32-C2、六轴 IMU 和磁力计。
+
+当前固件（`firmware/`）在 128x64 OLED 上绘制线框立方体，并根据板子倾斜实时转动。
+
+| 主板 | 模组板 |
+| --- | --- |
+| ![主板](hardware/imgs/mother_board_3d.png) | ![模组板](hardware/imgs/imu_board_3d.png) |
+
+## 硬件
+
+### 架构
+
+- **主板**：USB-C 输入，ME4057 锂电池充电 + RT9013 LDO，CH340K USB 串口，有源蜂鸣器（S8050 驱动），4 针 OLED 座，12 针 1.27 mm 模组座
+- **模组板**：ESP8684H2（ESP32-C2）+ 26 MHz 晶振 + PCB 天线 + MPU6500 + QMC5883L，通过 12 针排针插在主板上
+
+### 主要参数
+
+| 项目 | 参数 |
+| --- | --- |
+| 芯片 | ESP8684H2（ESP32-C2），RISC-V 单核 120 MHz |
+| Flash | 2 MB，DIO，30 MHz |
+| 晶振 | **26 MHz**（不是默认的 40 MHz） |
+| 无线 | Wi-Fi 4 + BLE 5.0（无经典蓝牙） |
+
+### 引脚与总线
+
+| 设备 | 接口 | 引脚 | 地址 |
+| --- | --- | --- | --- |
+| OLED SSD1306 128x64 | I2C（硬件 I2C0） | SDA=GPIO5，SCL=GPIO4 | 0x3C |
+| MPU6500 六轴 | I2C（GPIO 模拟） | SDA=GPIO18，SCL=GPIO10 | 0x69（AD0 接 3V3） |
+| QMC5883L 磁力计 | 与 MPU6500 同总线 | 同上 | 0x0D |
+| 调试串口 | UART0 → CH340 | TX=GPIO20，RX=GPIO19 | 115200 |
+| 蜂鸣器 | GPIO（经 S8050） | P1 | - |
+| 电池采样 | ADC | P0 | - |
+
+模组板 12 针排针（从上到下）：
+
+```
+3V3  3V3  EN  P5  BOOT  P4
+TX   P1   RX  P0  GND   GND
+```
+
+### 原理图与 PCB
+
+`hardware/` 下是立创 EDA 工程：
+
+- `ProPrj_mother_board_pcb.epro2` / `ProPrj_imu_board_pcb.epro2`：工程文件
+- `SCH_mother_board.pdf` / `SCH_imu_board.pdf`：原理图
+- `imgs/`：PCB 布局图与 3D 预览
+
+## 软件
+
+`firmware/` 是 ESP-IDF 工程。
+
+### 目录结构
+
+```
+firmware/
+├── CMakeLists.txt
+├── sdkconfig.defaults   # 板级配置，优先级最高
+└── main/
+    ├── CMakeLists.txt
+    ├── main.c           # app_main：姿态计算 + 30 fps 渲染循环
+    ├── ssd1306.c/.h     # SSD1306 驱动、帧缓冲、画线、5x7 文字
+    └── mpu6500.c/.h     # 软件 I2C + MPU6500 初始化与读数
+```
+
+### 实现要点
+
+- OLED 用硬件 I2C0，400 kHz，探测失败自动退回 100 kHz
+- C2 只有 **一个硬件 I2C**，MPU6500 用 GPIO 模拟（每帧只读 6 字节，开销可忽略）
+- 加速度倾角经一阶低通（`0.85/0.15`）后驱动立方体旋转；找不到 IMU 时退回时间驱动自转
+- 软件 I2C 初始化前做一次总线恢复（9 个时钟 + STOP），避免从机拉住 SDA
+
+## 开发环境
+
+- ESP-IDF **v5.5.6**，安装在 `~/esp/esp-idf`
+- 工具链在 `~/.espressif`
+- Python 3.12（IDF 需要 3.9+，系统自带的 3.8 不行）
+
+```bash
+source ~/esp/esp-idf/export.sh
+```
+
+## 构建与烧录
+
+**构建目录必须是纯 ASCII 路径**，不能放在工程目录里：
+
+```bash
+cd ~/文档/esp32-c2-ai-cube/firmware
+idf.py -B /home/gz/idf-build-c2 -p /dev/ttyUSB0 flash monitor
+```
+
+原因：工程目录名含中文「文档」，RISC-V GCC 在解析 `-specs` 路径时会把非 ASCII 字符弄坏（变成 `\x0a`），链接阶段报 `cannot read spec file`。
+
+只编译：
+
+```bash
+idf.py -B /home/gz/idf-build-c2 build
+```
+
+## 配置要点
+
+`sdkconfig.defaults` 里固定了这几点，改动前请确认：
+
+```
+CONFIG_ESPTOOLPY_FLASHSIZE_2MB=y     # 板载 2 MB Flash
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_30M=y     # 60 MHz 起不来
+CONFIG_XTAL_FREQ_26=y                # 板子是 26 MHz 晶振
+CONFIG_PARTITION_TABLE_SINGLE_APP=y  # 单 app 分区，OTA 时再改
+```
+
+**晶振这一项配错会导致串口全是乱码**（IDF 默认按 40 MHz 算 UART 分频），看起来像固件没跑起来。
+
+## 已知问题
+
+- 系统 pip 指向清华镜像，镜像里没有 `esptool`，重装 IDF 时要加
+  `PIP_INDEX_URL=https://pypi.org/simple`，否则 `install.sh` 会卡住。
+- 重新生成 `sdkconfig` 后请核对晶振和 Flash 配置是否仍为 26 MHz / 2 MB。
+- IMU 那条总线在原理图上**没有外部上拉电阻**，依靠芯片内部上拉（约 45 kΩ）工作；长期稳定性建议补 4.7k~10k 上拉到 3V3。
+
+## 路线图
+
+- [x] OLED 显示线框立方体
+- [x] MPU6500 倾斜跟随
+- [ ] Wi-Fi / BLE
+- [ ] QMC5883L 偏航角（磁力计）
