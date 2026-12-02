@@ -27,6 +27,13 @@
 // 带 ttl 的临时表情结束后的落地脸：^ ^
 #define REST_EXPR ROBOT_EXPR_HAPPY
 
+// 工作模式：按 > < 、> _ 、> < 、_ < 的顺序固定间隔轮换，和主机事件解耦
+#define WORK_FACE_MS 1000
+static const robot_expr_t k_work_faces[] = {
+    ROBOT_EXPR_SQUINT, ROBOT_EXPR_NEUTRAL, ROBOT_EXPR_SQUINT, ROBOT_EXPR_LEFT,
+};
+#define WORK_FACES_LEN (sizeof(k_work_faces) / sizeof(k_work_faces[0]))
+
 static const char *TAG = "cube";
 
 void app_main(void)
@@ -52,6 +59,7 @@ void app_main(void)
 
     // 外部控制状态：主机命令优先，超时回到默认脸（视为未连接）
     bool ext_active = false;
+    bool ext_work = false;
     robot_expr_t ext_expr = ROBOT_EXPR_NEUTRAL;
     uint32_t ext_ttl_ms = 0;
     int64_t ext_deadline = 0;
@@ -61,6 +69,7 @@ void app_main(void)
 
     robot_expr_t last_expr = ROBOT_EXPR_COUNT; // 保证第一帧会打印
     int last_active = -1;
+    bool last_work = false;
 
     while (true) {
         int64_t now = esp_timer_get_time();
@@ -77,7 +86,12 @@ void app_main(void)
         while (face_link_poll(&cmd)) {
             ext_active = true;
             ext_last_cmd = now;
+            if (cmd.set_work) {
+                ext_work = cmd.work;
+                ext_ttl_ms = 0;
+            }
             if (cmd.set_expr) {
+                ext_work = false;
                 ext_expr = cmd.expr;
                 ext_ttl_ms = cmd.ttl_ms;
                 ext_deadline = now + (int64_t)cmd.ttl_ms * 1000;
@@ -90,6 +104,7 @@ void app_main(void)
 
         if (ext_active && now - ext_last_cmd > EXT_IDLE_US) {
             ext_active = false;
+            ext_work = false;
             blink_override_set = false;
             ESP_LOGI(TAG, "host idle, back to idle face");
         }
@@ -97,10 +112,15 @@ void app_main(void)
         robot_expr_t expr;
         if (ext_active) {
             if (ext_ttl_ms > 0 && now >= ext_deadline) {
+                ext_work = false;
                 ext_expr = REST_EXPR;
                 ext_ttl_ms = 0;
             }
-            expr = ext_expr;
+            if (ext_work) {
+                expr = k_work_faces[(now / (WORK_FACE_MS * 1000LL)) % WORK_FACES_LEN];
+            } else {
+                expr = ext_expr;
+            }
         } else {
             expr = IDLE_EXPR;
         }
@@ -115,10 +135,14 @@ void app_main(void)
             }
         }
 
-        if (expr != last_expr || (int)ext_active != last_active) {
-            ESP_LOGI(TAG, "%s %s", ext_active ? "ext" : "idle", robot_expr_name(expr));
-            last_expr = expr;
+        // 工作模式每 1 s 换一次脸，日志只记状态切换，避免刷屏
+        if (ext_work != last_work || (int)ext_active != last_active ||
+            (!ext_work && expr != last_expr)) {
+            ESP_LOGI(TAG, "%s %s", ext_active ? "ext" : "idle",
+                     ext_work ? "work" : robot_expr_name(expr));
             last_active = (int)ext_active;
+            last_work = ext_work;
         }
+        last_expr = expr;
     }
 }

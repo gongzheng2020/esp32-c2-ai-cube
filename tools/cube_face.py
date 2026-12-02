@@ -3,55 +3,89 @@
 
     ./cube_face.py happy          # 一直保持，直到下一条命令或 5 s 超时
     ./cube_face.py dead 2000      # 2 s 后自动回落 happy
-    ./cube_face.py work           # 工作中三态轮换：> _ / > < / _ <
+    ./cube_face.py work           # 进入工作模式，固件每 1 s 自行播放表情序列
+    ./cube_face.py happy --ensure-daemon   # 顺便拉起守护进程（SessionStart 用）
     ./cube_face.py --auto         # PreToolUse 用：读 stdin，提问 -> x x，其余 -> work
-    ./cube_face.py neutral --blink
 
-设计原则：**永远返回 0、默认不输出**。hook 失败（守护进程没起来、
+运维（不在 hook 路径上）：
+    ./cube_face.py --status       # 打印守护进程绑定的串口和设备标识
+    ./cube_face.py --doctor       # 自检：Python/pyserial/权限/扫描握手
+    ./cube_face.py --stop         # 让守护进程退出
+
+设计原则：**hook 路径永远返回 0、默认不输出**。hook 失败（守护进程没起来、
 串口掉了）不能变成一个非 0 退出码去阻塞或中断 CodeBuddy 的工具调用。
 调试时加 --strict 让错误可见。
 """
 
 import argparse
-import fcntl
 import json
 import os
 import socket
+import subprocess
 import sys
+import time
 
-DEFAULT_SOCKET = "/tmp/cube.sock"
+DEFAULT_SOCKET = os.environ.get("CUBE_SOCKET", "/tmp/cube.sock")
+DAEMON_LOG = "/tmp/cube_daemon.log"
 NAMES = (
     "neutral", "happy", "laugh", "smug", "left",
     "squint", "surprised", "dead", "dizzy",
 )
 
-# 工作时的三张脸：> _ 、> < 、_ <
-WORK_FACES = ("neutral", "squint", "left")
-WORK_STATE = "/tmp/cube_faces.idx"
+# 工作模式：固件收到 "E work" 后自己按固定间隔播放 > < / > _ / > < / _ <
+WORK = "work"
 
 
-def next_work_face():
-    """按调用次数轮换工作脸。hook 是独立进程，用带锁的状态文件存索引。"""
-    fd = os.open(WORK_STATE, os.O_RDWR | os.O_CREAT, 0o600)
+def daemon_reachable(path):
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(0.2)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        raw = os.read(fd, 16).decode("ascii", "ignore").strip()
-        try:
-            idx = int(raw)
-        except ValueError:
-            idx = 0
-        face = WORK_FACES[idx % len(WORK_FACES)]
-        os.lseek(fd, 0, os.SEEK_SET)
-        os.ftruncate(fd, 0)
-        os.write(fd, str((idx + 1) % len(WORK_FACES)).encode("ascii"))
-        return face
+        sock.connect(path)
+        return True
+    except OSError:
+        return False
     finally:
-        fcntl.flock(fd, fcntl.LOCK_UN)
-        os.close(fd)
+        sock.close()
+
+
+def request(path, line, timeout=0.4):
+    """发一条命令并返回应答；连不上返回 None。"""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(timeout)
+            sock.connect(path)
+            sock.sendall((line + "\n").encode("ascii"))
+            return sock.recv(128).decode("ascii", "ignore").strip()
+    except OSError:
+        return None
+
+
+def ensure_daemon(path):
+    """守护进程没在跑就拉起一个脱离 hook 进程组的副本。"""
+    if daemon_reachable(path):
+        return True
+
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cube_daemon.py")
+    with open(DAEMON_LOG, "ab") as log:
+        subprocess.Popen(
+            [sys.executable, script, "--socket", path],
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            start_new_session=True,  # 脱离 CodeBuddy hook 的进程组，会话结束不会被回收
+            close_fds=True,
+        )
+
+    # 等 socket 建好再发表情，最多 ~1 s
+    for _ in range(20):
+        if daemon_reachable(path):
+            return True
+        time.sleep(0.05)
+    return False
 
 
 def hook_face():
-    """PreToolUse：向用户提问时是 x x，其他工具一律走工作三态。"""
+    """PreToolUse：向用户提问时是 x x，其他工具一律进入工作模式。"""
     if sys.stdin.isatty():
         return "work"
     try:
@@ -63,6 +97,67 @@ def hook_face():
     return "work"
 
 
+def run_doctor(socket_path):
+    """部署自检。允许返回非 0，因为它只由用户手动调用。"""
+    print("python   %s (%s)" % (sys.version.split()[0], sys.executable))
+    if sys.version_info < (3, 7):
+        print("  [!!] 需要 Python >= 3.7")
+        return 1
+
+    try:
+        import serial
+    except ImportError:
+        print("  [!!] 未安装 pyserial：python3 -m pip install --user 'pyserial>=3.5'")
+        return 1
+    print("pyserial %s" % serial.__version__)
+
+    try:
+        import grp
+
+        groups = {grp.getgrgid(gid).gr_name for gid in os.getgroups()}
+    except (ImportError, KeyError):
+        groups = set()
+    granted = groups & {"dialout", "uucp"}
+    if granted:
+        print("groups   ok (%s)" % ",".join(sorted(granted)))
+    else:
+        print("  [!!] 当前会话不在 dialout/uucp 组，串口可能打不开")
+        print("       sudo usermod -aG dialout $USER   然后重新登录")
+
+    import cube_link
+
+    forced = os.environ.get("CUBE_PORT")
+    ports = [forced] if forced else cube_link.candidate_ports()
+    if not ports:
+        print("  [!!] 没找到 /dev/ttyUSB* 或 /dev/ttyACM*，检查 USB 线")
+        return 1
+    print("ports    %s" % " ".join(ports))
+
+    reply = request(socket_path, "STATUS")
+    if reply is not None:
+        print("daemon   running")
+        print("  %s" % reply)
+        return 0 if reply.startswith("OK") else 1
+
+    print("daemon   not running，直接扫描：")
+    for path in ports:
+        print("  %s " % path, end="", flush=True)
+        print("... ", end="", flush=True)
+        ser, info = cube_link.handshake(path)
+        if info is None:
+            print("no")
+            continue
+        print(cube_link.format_identity(info))
+        try:
+            ser.close()
+        except OSError:
+            pass
+        return 0
+
+    print("  [!!] 没有板子应答：确认固件在跑、串口权限正确、板子是 74880")
+    return 1
+
+
 def main():
     parser = argparse.ArgumentParser(description="设置 Cube 表情")
     parser.add_argument("expr", nargs="?", choices=NAMES + ("work",))
@@ -70,34 +165,53 @@ def main():
     parser.add_argument("--blink", choices=("0", "1"))
     parser.add_argument("--auto", action="store_true",
                         help="从 stdin 的 hook JSON 判断表情（用于 PreToolUse）")
-    parser.add_argument("--socket", default=os.environ.get("CUBE_SOCKET", DEFAULT_SOCKET))
+    parser.add_argument("--ensure-daemon", action="store_true",
+                        help="守护进程没在跑就先拉起（用于 SessionStart）")
+    parser.add_argument("--socket", default=DEFAULT_SOCKET)
     parser.add_argument("--strict", action="store_true", help="失败时打印原因并返回非 0")
+    parser.add_argument("--status", action="store_true", help="打印守护进程与设备状态")
+    parser.add_argument("--doctor", action="store_true", help="自检部署（扫描 + 握手）")
+    parser.add_argument("--stop", action="store_true", help="让守护进程退出")
     args = parser.parse_args()
+
+    if args.status:
+        reply = request(args.socket, "STATUS")
+        if reply is None:
+            print("daemon not running (socket %s)" % args.socket)
+            return 1
+        print(reply)
+        return 0 if reply.startswith("OK") else 1
+
+    if args.stop:
+        reply = request(args.socket, "QUIT", timeout=1.0)
+        if reply is None:
+            print("daemon not running")
+        else:
+            print("daemon stopped")
+        return 0
+
+    if args.doctor:
+        return run_doctor(args.socket)
+
+    if args.ensure_daemon and not ensure_daemon(args.socket) and args.strict:
+        print("daemon start failed, see %s" % DAEMON_LOG, file=sys.stderr)
+        return 1
 
     name = hook_face() if args.auto else args.expr
     if name is None:
-        parser.error("需要 expr，或使用 --auto")
-    if name == "work":
-        name = next_work_face()
+        if args.ensure_daemon:
+            return 0
+        parser.error("需要 expr、--auto 或 --ensure-daemon")
 
-    lines = ["E %s %d" % (name, args.ttl_ms)]
+    # 工作模式由固件按时间轮换，ttl 对它没有意义
+    lines = ["E work"] if name == WORK else ["E %s %d" % (name, args.ttl_ms)]
     if args.blink is not None:
         lines.append("B %s" % args.blink)
 
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-            sock.settimeout(0.4)
-            sock.connect(args.socket)
-            sock.sendall(("\n".join(lines) + "\n").encode("ascii"))
-            reply = sock.recv(64).decode("ascii", "ignore").strip()
-        if reply != "OK" and args.strict:
-            print("cube not acknowledged: %r" % reply, file=sys.stderr)
-            return 1
-    except OSError as exc:
-        if args.strict:
-            print("cube link failed: %s" % exc, file=sys.stderr)
-            return 1
-        return 0
+    reply = request(args.socket, "\n".join(lines))
+    if args.strict and reply != "OK":
+        print("cube link failed: %r" % reply, file=sys.stderr)
+        return 1
 
     return 0
 

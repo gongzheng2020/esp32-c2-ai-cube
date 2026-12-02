@@ -6,7 +6,7 @@ This file provides guidance to CodeBuddy Code when working with code in this rep
 
 自制 ESP32-C2（ESP8684H2）桌面小方块。两块板：主板（USB-C、充电、LDO、CH340K 串口、OLED 座、蜂鸣器）和模组板（ESP32-C2 + 26 MHz 晶振 + MPU6500 + QMC5883L）。`firmware/` 是 ESP-IDF 工程，`hardware/` 是立创 EDA 工程与 PDF 原理图/数据手册，`assets/` 是表情精灵图。
 
-当前固件功能：在 128x64 SSD1306 上绘制 9 种矢量线框表情，30 fps；表情完全由主机（CodeBuddy hooks）状态决定——未连接 `⌣ ⌣`、工作中 `> _`/`> <`/`_ <` 轮换、完成或空闲 `^ ^`、提问与错误 `x x`。
+当前固件功能：在 128x64 SSD1306 上绘制 9 种矢量线框表情，30 fps；表情完全由主机（CodeBuddy hooks）状态决定——未连接 `⌣ ⌣`、工作中按 `> <`/`> _`/`> <`/`_ <` 循环、完成或空闲 `^ ^`、提问与错误 `x x`。
 
 ## 构建与烧录
 
@@ -43,17 +43,23 @@ idf.py -B /home/gz/idf-build-c2 -p /dev/ttyUSB0 flash monitor
 
 ## 主机联动（CodeBuddy hooks）
 
-`tools/` 是主机侧，不进固件：
+`tools/` 是主机侧，不进固件。安装走 `tools/install.sh`：用户级装到
+`~/.local/share/ai-cube/`，命令入口 `~/.local/bin/cube-face`，hooks 合并进
+`~/.codebuddy/settings.json`（`--uninstall` 卸载）。项目级 `.codebuddy/settings.json`
+不再使用——用户级和项目级 hooks 会合并执行，两处都配会重复触发。
 
-- `tools/cube_daemon.py` — 常驻进程，持有 `/dev/ttyUSB0`，监听 `/tmp/cube.sock`（Unix socket，每连接一行命令）。必须常驻：`PreToolUse` hook 会阻塞工具执行，每次开串口几十毫秒太慢；CH340K 的 DTR/RTS 还可能让板子复位。打开端口后把 `dtr`/`rts` 拉成 False。
-- `tools/cube_face.py` — hook 调用的瘦客户端，**永远退出 0 且默认不输出**（失败不能变成一个非 0 退出码去干扰 CodeBuddy），`--strict` 调试用。
-- `.codebuddy/settings.json` — 项目级 hooks，把 `SessionStart`/`UserPromptSubmit`/`PreToolUse`/`Notification`/`Stop` 等事件映射到表情。改映射改这里。
+- `tools/cube_link.py` — 协议层：候选串口枚举（by-id → ttyUSB/ttyACM）、open 前压低 DTR/RTS、发 `V` 握手并解析 `@V`。
+- `tools/cube_daemon.py` — 常驻进程，默认 `--port auto`：扫描候选口、握手成功才绑定（`CUBE_PORT` 可覆盖），监听 `/tmp/cube.sock`（Unix socket，每连接一行命令）。必须常驻：`PreToolUse` hook 会阻塞工具执行，每次开串口几十毫秒太慢；CH340K 的 DTR/RTS 还可能让板子复位。设备拔掉后每 3 s 重扫。socket 额外支持 `STATUS`、`QUIT`，不转发给固件。
+- `tools/cube_face.py` — hook 调用的瘦客户端，**永远退出 0 且默认不输出**（失败不能变成一个非 0 退出码去干扰 CodeBuddy），`--strict` 调试用；另有 `--doctor`（Python/pyserial/dialout/扫描握手自检）、`--status`、`--stop`。
+- `~/.codebuddy/settings.json` — 用户级 hooks，把 `SessionStart`/`UserPromptSubmit`/`PreToolUse`/`Notification`/`Stop` 等事件映射到表情；映射表是 `install.sh` 里的 `EVENTS`，改完重跑安装。
 
 守护进程会对「无 ttl」的保持型表情每 3 s 重发，因为固件 5 s 收不到命令就回默认 `⌣ ⌣`（`main.c` 的 `EXT_IDLE_US`），而模型连续输出时没有任何 hook 事件。
 
-协议：`E <name> [ttl_ms]`、`B <0|1>`、`PING`、`V`；应答 `@BOOT`/`@PONG`/`@V 1 cube`/`@ERR`。
+`SessionStart` 用 `cube_face.py happy --ensure-daemon` 自动拉起守护进程：socket 连不上时用 `subprocess.Popen(..., start_new_session=True)` 起一个脱离 hook 进程组的副本（stdin 为 DEVNULL，日志追加到 `/tmp/cube_daemon.log`），再等 socket 就绪。这样打开 CodeBuddy 就不用手动开 daemon；重复调用不会起第二个（socket 已被占用时 daemon 自己退出）。
 
-调试时 `idf.py monitor` 和守护进程抢同一个串口，烧录/看日志前先停掉守护进程。
+协议：`E <name> [ttl_ms]`、`B <0|1>`、`PING`、`V`；应答 `@BOOT`/`@PONG`/`@V 2 cube <mac>`/`@ERR`，主机也兼容 `@V 1 cube`（旧固件）。
+
+调试时 `idf.py monitor` 和守护进程抢同一个串口，烧录/看日志前先 `cube-face --stop`。
 
 ## 表情状态
 
@@ -62,12 +68,12 @@ idf.py -B /home/gz/idf-build-c2 -p /dev/ttyUSB0 flash monitor
 | 状态 | 表情（`robot_expr_t`） | 触发 |
 | --- | --- | --- |
 | 未连接 | `⌣ ⌣`（`LAUGH`，`main.c` 的 `IDLE_EXPR`） | 上电默认、5 s 无命令、`SessionEnd` |
-| 工作中 | `> _`（`NEUTRAL`）、`> <`（`SQUINT`）、`_ <`（`LEFT`）轮换 | `UserPromptSubmit`、`PreToolUse`、`PreCompact`、`PostCompact` |
+| 工作中 | `> <`、`> _`、`> <`、`_ <` 循环（`k_work_faces[]`） | `UserPromptSubmit`、`PreToolUse`、`PreCompact`、`PostCompact` |
 | 完成 / 空闲 | `^ ^`（`HAPPY`） | `SessionStart`、`Stop`、`SubagentStop`、`idle_prompt` |
 | 提问 / 错误 | `x x`（`DEAD`） | `permission_prompt`、`PreToolUse` 的 `AskUserQuestion` |
 
 - 状态优先级只有「主机命令 > 未连接」：收到 `E` 进入外部控制，`ttl_ms` 到期回 `HAPPY`，5 s 没有任何命令退回 `LAUGH`。
-- 工作三态由 `cube_face.py work` 轮换，索引存在 `/tmp/cube_faces.idx`（带 flock），每次调用换下一张。
+- `E work` 是伪表情：固件按固定间隔循环 `k_work_faces[]`（`main.c`，`WORK_FACE_MS` 默认 1000 ms），不依赖 hook 事件频率；`cube_face.py work` 只负责发这一条命令。
 - `PreToolUse` 统一用 `cube_face.py --auto`：从 stdin 的 hook JSON 读 `tool_name`，`AskUserQuestion` 给 `x x`，其余走 `work`。
 - 表情名字表在 `robot_face.c` 顶部，串口命令和日志共用。
 

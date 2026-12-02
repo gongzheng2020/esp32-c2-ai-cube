@@ -7,11 +7,15 @@
     可能把板子复位甚至带进下载模式。这里只在启动时打开一次，并把
     两条控制线拉回无效电平。
 
+端口默认 auto：扫描候选串口并逐个发 V 握手，收到 @V ... cube 才绑定，
+所以换 USB 口、插着别的 CH340 设备都不影响；设备拔掉后会自动重新扫描。
+
 用法：
-    ./cube_daemon.py [--port /dev/ttyUSB0] [--socket /tmp/cube.sock]
+    ./cube_daemon.py [--port auto|/dev/ttyUSB0] [--socket /tmp/cube.sock]
 
 然后任意进程都可以发一行命令：
     printf 'E happy 2000\\n' | nc -U /tmp/cube.sock
+    printf 'STATUS\\n' | nc -U /tmp/cube.sock
 """
 
 import argparse
@@ -22,17 +26,17 @@ import socket
 import sys
 import time
 
-import serial
+import cube_link
 
-DEFAULT_PORT = "/dev/ttyUSB0"
+DEFAULT_PORT = os.environ.get("CUBE_PORT", "auto")
 # C2 + 26 MHz 晶振时 IDF 把 console 固定在 74880，控制通道沿用同一速率
-DEFAULT_BAUD = 74880
-DEFAULT_SOCKET = "/tmp/cube.sock"
+DEFAULT_BAUD = cube_link.BAUD
+DEFAULT_SOCKET = os.environ.get("CUBE_SOCKET", "/tmp/cube.sock")
 
 CMD_MAX = 64          # 单条命令长度上限
 DEDUP_WINDOW = 0.3    # 同一条命令在这个时间窗内只发一次
 KEEPALIVE = 3.0       # 无 ttl 的表情每隔这么久重发一次，防止固件判定主机掉线
-RECONNECT_DELAY = 2.0
+RECONNECT_DELAY = 3.0
 
 
 def log(msg):
@@ -40,40 +44,55 @@ def log(msg):
 
 
 class CubeLink:
-    """串口连接，断线自动重连。"""
+    """串口连接：自动发现、握手、断线重扫。"""
 
     def __init__(self, port, baud):
         self.port = port
         self.baud = baud
         self.ser = None
+        self.active_port = None
+        self.device = None
         self.last_attempt = 0.0
         self.last_line = None
         self.last_sent = 0.0
         self.sticky = None
         self.rx_buf = b""
 
-    def _open(self):
-        try:
-            ser = serial.Serial(
-                port=self.port,
-                baudrate=self.baud,
-                timeout=0,
-                write_timeout=0.5,
-            )
-            # 打开后再写一次：避免 DTR/RTS 默认拉低触发自动复位
-            for attr in ("dtr", "rts"):
-                try:
-                    setattr(ser, attr, False)
-                except (serial.SerialException, OSError):
-                    pass
-            ser.reset_input_buffer()
-            self.ser = ser
-            log("serial open %s @ %d" % (self.port, self.baud))
-            return True
-        except (serial.SerialException, OSError) as exc:
-            log("serial open failed: %s" % exc)
-            self.ser = None
+    def _candidates(self):
+        if self.port == "auto":
+            return cube_link.candidate_ports()
+        return [self.port]
+
+    def connect(self):
+        candidates = self._candidates()
+        if not candidates:
+            log("no serial port found, retry in %.0fs" % RECONNECT_DELAY)
             return False
+
+        for path in candidates:
+            try:
+                ser = cube_link.open_port(path, self.baud)
+            except OSError as exc:  # SerialException 也是 OSError
+                log("open %s failed: %s" % (path, exc))
+                continue
+
+            info = cube_link.identify(ser)
+            if info is None:
+                log("no cube on %s" % path)
+                try:
+                    ser.close()
+                except OSError:
+                    pass
+                continue
+
+            self.ser = ser
+            self.active_port = path
+            self.device = cube_link.format_identity(info)
+            self.rx_buf = b""
+            log("cube on %s  %s" % (path, self.device))
+            return True
+
+        return False
 
     def ensure_open(self):
         if self.ser is not None:
@@ -82,15 +101,22 @@ class CubeLink:
         if now - self.last_attempt < RECONNECT_DELAY:
             return False
         self.last_attempt = now
-        return self._open()
+        return self.connect()
 
     def close(self):
         if self.ser is not None:
             try:
                 self.ser.close()
-            except (serial.SerialException, OSError):
+            except OSError:
                 pass
             self.ser = None
+        self.active_port = None
+        self.device = None
+
+    def status(self):
+        if self.ser is None:
+            return "ERR no device"
+        return "OK port=%s dev=%s" % (self.active_port, self.device or "?")
 
     def send(self, line, force=False):
         if not self.ensure_open():
@@ -105,7 +131,7 @@ class CubeLink:
         try:
             self.ser.write((line + "\n").encode("ascii"))
             return True
-        except (serial.SerialException, OSError) as exc:
+        except OSError as exc:
             log("serial write failed: %s" % exc)
             self.close()
             return False
@@ -131,7 +157,7 @@ class CubeLink:
             return
         try:
             chunk = self.ser.read(256)
-        except (serial.SerialException, OSError):
+        except OSError:
             self.close()
             return
         if not chunk:
@@ -179,7 +205,8 @@ def close_client(sel, conn):
 
 def main():
     parser = argparse.ArgumentParser(description="Cube 表情串口守护进程")
-    parser.add_argument("--port", default=DEFAULT_PORT)
+    parser.add_argument("--port", default=DEFAULT_PORT,
+                        help="串口路径，或 auto 自动扫描（默认）")
     parser.add_argument("--baud", type=int, default=DEFAULT_BAUD)
     parser.add_argument("--socket", default=DEFAULT_SOCKET)
     args = parser.parse_args()
@@ -201,8 +228,7 @@ def main():
 
     try:
         while not stop:
-            if link.ser is None:
-                link.ensure_open()
+            link.ensure_open()
 
             for key, _ in sel.select(0.5):
                 if key.data is None:
@@ -243,16 +269,28 @@ def main():
                     if raw:
                         lines.append(raw.decode("ascii", "ignore"))
 
+                reply = None
                 ok = True
                 for line in lines:
+                    # STATUS / QUIT 是守护进程自己的命令，不转发给固件
+                    if line == "STATUS":
+                        reply = link.status()
+                        continue
+                    if line == "QUIT":
+                        reply = "OK"
+                        stop.append("quit")
+                        continue
+
                     sent = link.send(line)
                     ok = ok and sent
                     if sent:
                         link.note_sticky(line)
                     log("cmd: %s -> %s" % (line, "ok" if sent else "dropped"))
 
+                if reply is None:
+                    reply = "OK" if ok else "ERR link"
                 try:
-                    conn.sendall(b"OK\n" if ok else b"ERR link\n")
+                    conn.sendall((reply + "\n").encode("ascii"))
                 except OSError:
                     pass
                 close_client(sel, conn)

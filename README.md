@@ -69,8 +69,11 @@ firmware/
     └── mpu6500.c/.h     # 软件 I2C + MPU6500 初始化与读数
 
 tools/
+├── cube_link.py         # 串口扫描、安全打开、V 握手协议层
 ├── cube_daemon.py       # 常驻进程：持有串口 + 本地 socket
-└── cube_face.py         # hook 调用的瘦客户端
+├── cube_face.py         # hook 客户端，兼 --doctor/--status/--stop
+├── install.sh           # 用户级安装 / 卸载
+└── requirements.txt
 ```
 
 ### 实现要点
@@ -83,51 +86,81 @@ tools/
 
 ### 接入 CodeBuddy（表情联动）
 
-固件通过 UART0 接收表情命令，仓库里的 hooks 把 CodeBuddy 的工作阶段映射成不同的脸：
+固件通过 UART0 接收表情命令，主机侧工具在 `tools/`（不编进固件）：
 
 ```
-CodeBuddy hook → tools/cube_face.py → /tmp/cube.sock → tools/cube_daemon.py → UART0 74880 → cube
+CodeBuddy hook → cube-face → /tmp/cube.sock → cube_daemon → UART0 74880 → cube
 ```
 
-1. 启动守护进程（持有串口，断线自动重连；hook 只往 socket 写一行就返回，不会拖慢工具调用）：
+#### 一键安装（用户级）
 
 ```bash
-python3 tools/cube_daemon.py
-# 默认 /dev/ttyUSB0、74880、/tmp/cube.sock，可用 --port/--baud/--socket 覆盖
+./tools/install.sh
 ```
 
-2. 手动试一下：
+脚本会检查 Python ≥ 3.7 和 pyserial（缺了会尝试 `pip install --user`），把三个
+Python 文件装到 `~/.local/share/ai-cube/`，命令入口写到 `~/.local/bin/cube-face`，
+再把 hooks **合并**进用户级 `~/.codebuddy/settings.json`（先备份为
+`settings.json.bak.<时间戳>`，只替换命令里带本包标记的条目）。装完重开 CodeBuddy
+即对所有项目生效；升级时重跑脚本，卸载用 `./tools/install.sh --uninstall`。
+
+用户级和项目级 hooks 是**合并**执行的，两处都配会把每条命令触发两次；如果以前配过
+项目级 `.codebuddy/settings.json`，迁到全局后把它删掉（安装脚本会提示）。
+
+#### 串口扫描与握手
+
+守护进程不再写死 `/dev/ttyUSB0`。默认 `--port auto`：按
+`/dev/serial/by-id/usb-1a86_*` → `/dev/ttyUSB*` → `/dev/ttyACM*` 的顺序扫描，对每个
+候选口发 `V`，收到 `@V ... cube` 才绑定，所以换 USB 口、同时插着别的 CH340 设备都
+不会认错；板子拔掉后每 3 s 重新扫描。要固定端口时用环境变量或参数：
 
 ```bash
-python3 tools/cube_face.py happy 2000   # 2 s 后回落 happy
-python3 tools/cube_face.py dead         # 保持，直到下一条命令或主机 5 s 无命令
-python3 tools/cube_face.py work         # 工作中三态轮换
+CUBE_PORT=/dev/ttyUSB1 cube-face --doctor
 ```
 
-3. hooks 配置在项目级 `.codebuddy/settings.json`，重开 CodeBuddy 后生效。四类状态：
+打开端口可能让板子复位一次（日志里出现 `@BOOT`），握手窗口会忽略启动日志并重发 `V`。
+
+#### 自检与日常命令
+
+```bash
+cube-face --doctor    # Python / pyserial / dialout / 扫描握手，一步到位
+cube-face --status    # 守护进程绑定的端口和设备标识
+cube-face --stop      # 停守护进程（烧录或看串口日志前必须停）
+cube-face happy 2000  # 2 s 后回落 happy
+cube-face work        # 进入工作模式，固件每 1 s 自行轮换三张脸
+```
+
+守护进程不用手动开：`SessionStart` hook 会执行 `cube-face happy --ensure-daemon`，
+socket 不可达就拉起一个脱离 hook 进程组的副本，日志写到 `/tmp/cube_daemon.log`。
+hook 只往 socket 写一行就返回，不会拖慢工具调用。
+
+#### hooks 映射
+
+四类状态：
 
 | 状态 | 表情 | 触发 |
 | --- | --- | --- |
 | 未连接 / 没有主机命令 | `⌣ ⌣`（laugh） | 固件默认脸、`SessionEnd` |
-| 工作中 | `> _`、`> <`、`_ <` 轮换 | `UserPromptSubmit`、`PreToolUse`、`PreCompact`、`PostCompact` |
+| 工作中 | `> <`、`> _`、`> <`、`_ <` 循环 | `UserPromptSubmit`、`PreToolUse`、`PreCompact`、`PostCompact` |
 | 完成 / 无动作 | `^ ^`（happy） | `Stop`、`SubagentStop`、`SessionStart`、`Notification` idle_prompt |
 | 提问 / 错误 | `x x`（dead） | `Notification` permission_prompt、`PreToolUse` AskUserQuestion |
 
-工作中三态由 `cube_face.py work` 按调用次数轮换（索引存在 `/tmp/cube_faces.idx`），`PreToolUse` 统一用 `--auto` 读 hook JSON，遇到 `AskUserQuestion` 才切 `x x`。
+`cube-face work` 只是发一条 `E work`，表情序列由固件按固定间隔（`main.c` 的 `WORK_FACE_MS`，默认 1000 ms）自己播放，和 hook 触发频率无关。`PreToolUse` 统一用 `--auto` 读 hook JSON，遇到 `AskUserQuestion` 才切 `x x`。
 
 协议是一行一条、`\n` 结尾的文本：
 
 | 方向 | 命令 | 说明 |
 | --- | --- | --- |
 | 主机 → 固件 | `E <name> [ttl_ms]` | 切表情；ttl 到期回 `^ ^`，省略或 0 表示保持 |
+| | `E work` | 进入工作模式，固件按 `WORK_FACE_MS` 轮换三张脸（忽略 ttl） |
 | | `B <0\|1>` | 强制不眨眼 / 眨眼 |
 | | `PING`、`V` | 心跳、查版本 |
-| 固件 → 主机 | `@BOOT`、`@PONG`、`@V 1 cube`、`@ERR` | 以 `@` 开头，和 ESP_LOG 日志区分 |
+| 固件 → 主机 | `@BOOT`、`@PONG`、`@V 2 cube <mac>`、`@ERR` | 以 `@` 开头，和 ESP_LOG 日志区分；主机也兼容旧固件的 `@V 1 cube` |
 
 注意：
 
-- **`idf.py monitor` 和守护进程抢同一个串口**，烧录或看日志前先停掉守护进程。
-- 守护进程第一次打开端口时，CH340K 的 DTR/RTS 可能让板子复位一次（日志里会出现 `@BOOT`），之后不会再复位。
+- **`idf.py monitor` 和守护进程抢同一个串口**，烧录或看日志前先 `cube-face --stop`。
+- 首次打开端口时 CH340K 的 DTR/RTS 可能让板子复位一次，之后不会；`--doctor` 直连扫描也会这样。
 - 固件 5 s 收不到命令就认为主机掉线、回到 `⌣ ⌣`；守护进程会对「无 ttl」的保持型表情每 3 s 重发一次，所以模型长时间输出也不会掉回默认脸。
 - UART0 同时是 console，**不要**在固件里调用 `uart_param_config`：C2 + 26 MHz 下它按 40 MHz APB 算分频，实际速率和 console 对不上，日志会全乱码。沿用 console 的 74880 即可（IDF 在 `esp_system/Kconfig` 里为这个组合写死了 74880，且该选项没有 prompt，`sdkconfig.defaults` 改不动）。
 

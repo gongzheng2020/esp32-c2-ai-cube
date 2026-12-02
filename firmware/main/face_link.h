@@ -14,7 +14,9 @@
 typedef struct {
     bool set_expr;      // 本批命令里是否指定了新表情
     robot_expr_t expr;
-    uint32_t ttl_ms;    // 0 = 一直保持；否则到期回落 neutral
+    bool set_work;      // 本批命令里是否指定了工作模式（"E work"）
+    bool work;          // true = 固件按固定间隔轮换工作中三张脸
+    uint32_t ttl_ms;    // 0 = 一直保持；否则到期回落 happy
     bool blink_set;     // 本批命令里是否显式指定了眨眼
     bool blink;
 } face_cmd_t;

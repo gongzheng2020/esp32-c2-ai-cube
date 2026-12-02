@@ -1,7 +1,8 @@
 // 主机控制通道：UART0 上按行收发极简文本协议
 //
 //   主机 → 固件
-//     E <name> [ttl_ms]   设置表情，ttl 到期回落 neutral
+//     E <name> [ttl_ms]   设置表情，ttl 到期回落 happy
+//     E work              进入工作模式，固件按固定间隔轮换三张工作脸
 //     B <0|1>             强制不眨眼 / 眨眼
 //     PING                心跳
 //     V                   查询版本
@@ -9,21 +10,25 @@
 //   固件 → 主机（以 @ 开头，和 ESP_LOG 日志区分）
 //     @BOOT               上电初始化完成
 //     @PONG
-//     @V 1 cube
+//     @V 2 cube <mac>     版本 + 型号 + 12 位十六进制 MAC，供主机握手识别
 //     @ERR <原因>
 #include "face_link.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "driver/uart.h"
 #include "esp_log.h"
+#include "esp_mac.h"
 
 #define CMD_MAX 600000 // ttl 上限，防止主机笔误把脸锁死
 
 static const char *TAG = "link";
 
 static char s_line[64];
+// "@V 2 cube " + 12 位 MAC + '\0'
+static char s_identity[24];
 static size_t s_len;
 static face_cmd_t s_pending;
 static bool s_has_pending;
@@ -31,6 +36,19 @@ static bool s_has_pending;
 static void reply(const char *text)
 {
     uart_write_bytes(UART_NUM_0, text, strlen(text));
+}
+
+// MAC 从 efuse 读，不依赖 Wi-Fi 初始化；读不到时退回旧格式，主机仍能识别
+static void build_identity(void)
+{
+    uint8_t mac[6] = {0};
+    if (esp_efuse_mac_get_default(mac) != ESP_OK) {
+        snprintf(s_identity, sizeof(s_identity), "@V 1 cube");
+        return;
+    }
+    snprintf(s_identity, sizeof(s_identity),
+             "@V 2 cube %02x%02x%02x%02x%02x%02x",
+             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 }
 
 static void handle_line(char *line)
@@ -43,6 +61,14 @@ static void handle_line(char *line)
         char *ttl_str = strchr(name, ' ');
         if (ttl_str != NULL) {
             *ttl_str++ = '\0';
+        }
+
+        // 工作模式不是一张脸，由固件按固定间隔轮换，ttl 对它无意义
+        if (strcmp(name, "work") == 0) {
+            s_pending.set_work = true;
+            s_pending.work = true;
+            s_has_pending = true;
+            return;
         }
 
         robot_expr_t expr;
@@ -70,7 +96,8 @@ static void handle_line(char *line)
     } else if (strcmp(line, "PING") == 0) {
         reply("@PONG\n");
     } else if (strcmp(line, "V") == 0) {
-        reply("@V 1 cube\n");
+        reply(s_identity);
+        reply("\n");
     } else {
         reply("@ERR cmd\n");
     }
@@ -92,6 +119,7 @@ bool face_link_init(void)
     s_len = 0;
     s_has_pending = false;
     memset(&s_pending, 0, sizeof(s_pending));
+    build_identity();
 
     reply("@BOOT\n");
     return true;

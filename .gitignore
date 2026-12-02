@@ -19,6 +19,8 @@ dependencies.lock
 *.log
 *.tmp
 
+.codebuddy/
+
 # 编辑器与系统
 .vscode/
 .idea/
