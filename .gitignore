@@ -1,5 +1,8 @@
-# ESP-IDF 构建产物
+# ESP-IDF 构建产物（构建目录通常在仓库外，这里兜底）
 build/
+build-*/
+cmake-build-*/
+compile_commands.json
 *.elf
 *.bin
 *.map
@@ -8,18 +11,19 @@ build/
 *.d
 *.su
 
-# 本地生成的配置（以 sdkconfig.defaults 为准）
-sdkconfig
-sdkconfig.old
-sdkconfig.ci
-
 # 组件管理与依赖锁定
 managed_components/
 dependencies.lock
 
+# 日志与临时文件
+*.log
+*.tmp
+
 # 编辑器与系统
 .vscode/
 .idea/
+.cache/
+.clangd/
 *.swp
 *~
 .DS_Store

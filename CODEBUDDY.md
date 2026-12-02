@@ -6,7 +6,7 @@ This file provides guidance to CodeBuddy Code when working with code in this rep
 
 自制 ESP32-C2（ESP8684H2）桌面小方块。两块板：主板（USB-C、充电、LDO、CH340K 串口、OLED 座、蜂鸣器）和模组板（ESP32-C2 + 26 MHz 晶振 + MPU6500 + QMC5883L）。`firmware/` 是 ESP-IDF 工程，`hardware/` 是立创 EDA 工程与 PDF 原理图/数据手册，`assets/` 是表情精灵图。
 
-当前固件功能：在 128x64 SSD1306 上绘制 9 种矢量线框表情，30 fps；读取 MPU6500 加速度计算 roll/pitch，自动模式下随倾斜切换表情。
+当前固件功能：在 128x64 SSD1306 上绘制 9 种矢量线框表情，30 fps；表情完全由主机（CodeBuddy hooks）状态决定——未连接 `⌣ ⌣`、工作中 `> _`/`> <`/`_ <` 轮换、完成或空闲 `^ ^`、提问与错误 `x x`。
 
 ## 构建与烧录
 
@@ -37,7 +37,7 @@ idf.py -B /home/gz/idf-build-c2 -p /dev/ttyUSB0 flash monitor
 - **C2 只有一个硬件 I2C**，OLED 占用 I2C0，所以 IMU 只能软件模拟。别试图把 MPU6500 挂到硬件总线上。
 - OLED 初始化先按 400 kHz 探测，无 ACK 时删除总线并用 100 kHz 重建重试（`create_bus` 被调用两次，注意句柄生命周期）。
 - 软件 I2C 初始化前必须 `bus_recover()`（9 个时钟 + STOP），否则从机拉住 SDA 会导致死锁。
-- 每帧只读 6 字节加速度，软件 I2C 的开销可忽略；不要在这个循环里加慢速操作，会破坏 30 fps 节拍。
+- IMU 目前只初始化、不读取（倾斜反应已按需求移除，`mpu6500_read_accel` 保留备用）；不要在渲染循环里加慢速操作，会破坏 30 fps 节拍。
 - **不要在 UART0 上调用 `uart_param_config`**：C2 + 26 MHz 下它按 40 MHz APB 算分频，波特率会和 console 对不上（115200 被实际跑成 74880），日志和命令全乱码。只调 `uart_driver_install()`，沿用 console 的 74880。
 - UART0 同时是 console，控制命令从 RX 进、日志从 TX 出，互不影响；`@` 前缀用来和 `ESP_LOG` 行区分。
 
@@ -49,22 +49,27 @@ idf.py -B /home/gz/idf-build-c2 -p /dev/ttyUSB0 flash monitor
 - `tools/cube_face.py` — hook 调用的瘦客户端，**永远退出 0 且默认不输出**（失败不能变成一个非 0 退出码去干扰 CodeBuddy），`--strict` 调试用。
 - `.codebuddy/settings.json` — 项目级 hooks，把 `SessionStart`/`UserPromptSubmit`/`PreToolUse`/`Notification`/`Stop` 等事件映射到表情。改映射改这里。
 
-守护进程会对「无 ttl」的保持型表情每 3 s 重发，因为固件 5 s 收不到命令就回演示轮播（`main.c` 的 `EXT_IDLE_US`），而模型连续输出时没有任何 hook 事件。
+守护进程会对「无 ttl」的保持型表情每 3 s 重发，因为固件 5 s 收不到命令就回默认 `⌣ ⌣`（`main.c` 的 `EXT_IDLE_US`），而模型连续输出时没有任何 hook 事件。
 
 协议：`E <name> [ttl_ms]`、`B <0|1>`、`PING`、`V`；应答 `@BOOT`/`@PONG`/`@V 1 cube`/`@ERR`。
 
 调试时 `idf.py monitor` 和守护进程抢同一个串口，烧录/看日志前先停掉守护进程。
 
-## 表情播放的两套模式
+## 表情状态
 
-`main.c:23` 的 `REVIEW_MODE` 编译期开关：
+固件没有轮播、不眨眼、也不响应倾斜，只按主机命令显示四类状态：
 
-- `1`（当前）：审阅模式，每表情 90 帧（3 s）顺序播放，不眨眼、不被倾斜打断。
-- `0`：自动模式，同样 2.5～3 s 切换，每 96 帧眨眼 4 帧；且 `|roll|` 或 `|pitch| > 0.6 rad` 时临时切到惊讶脸。
+| 状态 | 表情（`robot_expr_t`） | 触发 |
+| --- | --- | --- |
+| 未连接 | `⌣ ⌣`（`LAUGH`，`main.c` 的 `IDLE_EXPR`） | 上电默认、5 s 无命令、`SessionEnd` |
+| 工作中 | `> _`（`NEUTRAL`）、`> <`（`SQUINT`）、`_ <`（`LEFT`）轮换 | `UserPromptSubmit`、`PreToolUse`、`PreCompact`、`PostCompact` |
+| 完成 / 空闲 | `^ ^`（`HAPPY`） | `SessionStart`、`Stop`、`SubagentStop`、`idle_prompt` |
+| 提问 / 错误 | `x x`（`DEAD`） | `permission_prompt`、`PreToolUse` 的 `AskUserQuestion` |
 
-改表情顺序/时长改 `k_cycle[]`、`FRAMES_PER_EXPR`；表情名字表在 `robot_face.c` 顶部（串口命令和日志共用）。倾斜滤波系数是 `main.c:77-78` 的 0.85/0.15 一阶低通。
-
-优先级是「主机命令 > 倾斜 > 演示轮播」：收到 `E`/`B` 后进入外部控制，`ttl_ms` 到期回 neutral，5 s 没有任何命令则退回演示轮播；外部控制期间倾斜仍可临时盖成 `surprised`。B 命令的强制眨眼在退回演示时被清除。
+- 状态优先级只有「主机命令 > 未连接」：收到 `E` 进入外部控制，`ttl_ms` 到期回 `HAPPY`，5 s 没有任何命令退回 `LAUGH`。
+- 工作三态由 `cube_face.py work` 轮换，索引存在 `/tmp/cube_faces.idx`（带 flock），每次调用换下一张。
+- `PreToolUse` 统一用 `cube_face.py --auto`：从 stdin 的 hook JSON 读 `tool_name`，`AskUserQuestion` 给 `x x`，其余走 `work`。
+- 表情名字表在 `robot_face.c` 顶部，串口命令和日志共用。
 
 ## 硬件引脚（硬编码在 `main.c` 顶部）
 

@@ -1,4 +1,3 @@
-#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -20,23 +19,15 @@
 #define IMU_SDA 18
 #define IMU_SCL 10
 
-// 1 = 审阅模式：没有主机命令时逐个播放、不眨眼、不被倾斜打断
-#define REVIEW_MODE 1
-
-// 主机超过这么久没发命令就回到演示轮播
+// 主机超过这么久没发命令就认为掉线，回到默认表情
 #define EXT_IDLE_US (5LL * 1000 * 1000)
 
+// 未连接（没有任何主机命令）时的默认脸：⌣ ⌣
+#define IDLE_EXPR ROBOT_EXPR_LAUGH
+// 带 ttl 的临时表情结束后的落地脸：^ ^
+#define REST_EXPR ROBOT_EXPR_HAPPY
+
 static const char *TAG = "cube";
-
-// 没有主机命令时循环播放的表情
-static const robot_expr_t k_cycle[] = {
-    ROBOT_EXPR_NEUTRAL,   ROBOT_EXPR_HAPPY, ROBOT_EXPR_LAUGH,
-    ROBOT_EXPR_SMUG,      ROBOT_EXPR_LEFT,  ROBOT_EXPR_SQUINT,
-    ROBOT_EXPR_SURPRISED, ROBOT_EXPR_DEAD,  ROBOT_EXPR_DIZZY,
-};
-
-#define CYCLE_LEN (sizeof(k_cycle) / sizeof(k_cycle[0]))
-#define FRAMES_PER_EXPR 90 // 3 s
 
 void app_main(void)
 {
@@ -54,15 +45,12 @@ void app_main(void)
 
     bool link_ok = face_link_init();
     if (!link_ok) {
-        ESP_LOGW(TAG, "no host link, demo only");
+        ESP_LOGW(TAG, "no host link, idle face only");
     }
 
-    float roll = 0.0f;
-    float pitch = 0.0f;
-    uint32_t frames = 0;
     int64_t next_frame = esp_timer_get_time();
 
-    // 外部控制状态：主机命令优先，超时回落到演示轮播
+    // 外部控制状态：主机命令优先，超时回到默认脸（视为未连接）
     bool ext_active = false;
     robot_expr_t ext_expr = ROBOT_EXPR_NEUTRAL;
     uint32_t ext_ttl_ms = 0;
@@ -85,16 +73,6 @@ void app_main(void)
             next_frame = now + 33000;
         }
 
-        if (imu_ok) {
-            float a[3];
-            if (mpu6500_read_accel(a)) {
-                float nr = atan2f(a[1], sqrtf(a[0] * a[0] + a[2] * a[2]));
-                float np = atan2f(-a[0], sqrtf(a[1] * a[1] + a[2] * a[2]));
-                roll = roll * 0.85f + nr * 0.15f;
-                pitch = pitch * 0.85f + np * 0.15f;
-            }
-        }
-
         face_cmd_t cmd;
         while (face_link_poll(&cmd)) {
             ext_active = true;
@@ -113,40 +91,21 @@ void app_main(void)
         if (ext_active && now - ext_last_cmd > EXT_IDLE_US) {
             ext_active = false;
             blink_override_set = false;
-            ESP_LOGI(TAG, "host idle, back to demo");
+            ESP_LOGI(TAG, "host idle, back to idle face");
         }
 
         robot_expr_t expr;
         if (ext_active) {
             if (ext_ttl_ms > 0 && now >= ext_deadline) {
-                ext_expr = ROBOT_EXPR_NEUTRAL;
+                ext_expr = REST_EXPR;
                 ext_ttl_ms = 0;
             }
             expr = ext_expr;
         } else {
-            expr = k_cycle[(frames / FRAMES_PER_EXPR) % CYCLE_LEN];
+            expr = IDLE_EXPR;
         }
 
-        bool tilt = fabsf(roll) > 0.6f || fabsf(pitch) > 0.6f;
-#if REVIEW_MODE
-        if (ext_active && tilt) {
-            expr = ROBOT_EXPR_SURPRISED;
-        }
-#else
-        if (tilt) {
-            expr = ROBOT_EXPR_SURPRISED;
-        }
-#endif
-
-        bool blink = false;
-#if !REVIEW_MODE
-        if (!ext_active) {
-            blink = (frames % 96) < 4;
-        }
-#endif
-        if (blink_override_set) {
-            blink = blink_override;
-        }
+        bool blink = blink_override_set ? blink_override : false;
 
         if (oled_ok) {
             ssd1306_clear();
@@ -157,11 +116,9 @@ void app_main(void)
         }
 
         if (expr != last_expr || (int)ext_active != last_active) {
-            ESP_LOGI(TAG, "%s %s", ext_active ? "ext" : "demo", robot_expr_name(expr));
+            ESP_LOGI(TAG, "%s %s", ext_active ? "ext" : "idle", robot_expr_name(expr));
             last_expr = expr;
             last_active = (int)ext_active;
         }
-
-        frames++;
     }
 }

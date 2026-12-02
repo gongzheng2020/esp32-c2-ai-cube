@@ -78,10 +78,7 @@ tools/
 - OLED 用硬件 I2C0，400 kHz，探测失败自动退回 100 kHz
 - C2 只有 **一个硬件 I2C**，MPU6500 用 GPIO 模拟（每帧只读 6 字节，开销可忽略）
 - 表情按精灵图的几何重绘成矢量线条（3 px 粗），比直接缩小位图更适合 1-bit 屏
-- `main.c` 的 `REVIEW_MODE` 控制播放方式：
-  - `1`（当前）：审阅模式，每个表情停 3 s，不眨眼、不受倾斜影响
-  - `0`：自动模式，每 2.5 s 切换、定期眨眼
-- 自动模式下倾角超过 0.6 rad（约 34°）时临时切到惊讶脸，松手后恢复
+- 表情只由主机状态决定，不再轮播、不眨眼、不受倾斜影响（IMU 仍初始化，留待以后用）
 - 软件 I2C 初始化前做一次总线恢复（9 个时钟 + STOP），避免从机拉住 SDA
 
 ### 接入 CodeBuddy（表情联动）
@@ -102,29 +99,27 @@ python3 tools/cube_daemon.py
 2. 手动试一下：
 
 ```bash
-python3 tools/cube_face.py happy 2000   # 2 s 后回落 neutral
+python3 tools/cube_face.py happy 2000   # 2 s 后回落 happy
 python3 tools/cube_face.py dead         # 保持，直到下一条命令或主机 5 s 无命令
+python3 tools/cube_face.py work         # 工作中三态轮换
 ```
 
-3. hooks 配置在项目级 `.codebuddy/settings.json`，重开 CodeBuddy 后生效：
+3. hooks 配置在项目级 `.codebuddy/settings.json`，重开 CodeBuddy 后生效。四类状态：
 
-| 事件 | 表情 |
-| --- | --- |
-| `SessionStart` | neutral |
-| `UserPromptSubmit`、`PreToolUse` Read/Grep | squint（思考） |
-| `PreToolUse` Bash | dizzy |
-| `PreToolUse` Edit/Write | happy |
-| `PreToolUse` Task/WebFetch/WebSearch | left |
-| `Notification` permission_prompt | surprised，15 s |
-| `Stop` | laugh，3 s |
-| `PreCompact` | dizzy，3 s |
-| `SessionEnd`、`Notification` idle_prompt | neutral，然后回演示轮播 |
+| 状态 | 表情 | 触发 |
+| --- | --- | --- |
+| 未连接 / 没有主机命令 | `⌣ ⌣`（laugh） | 固件默认脸、`SessionEnd` |
+| 工作中 | `> _`、`> <`、`_ <` 轮换 | `UserPromptSubmit`、`PreToolUse`、`PreCompact`、`PostCompact` |
+| 完成 / 无动作 | `^ ^`（happy） | `Stop`、`SubagentStop`、`SessionStart`、`Notification` idle_prompt |
+| 提问 / 错误 | `x x`（dead） | `Notification` permission_prompt、`PreToolUse` AskUserQuestion |
+
+工作中三态由 `cube_face.py work` 按调用次数轮换（索引存在 `/tmp/cube_faces.idx`），`PreToolUse` 统一用 `--auto` 读 hook JSON，遇到 `AskUserQuestion` 才切 `x x`。
 
 协议是一行一条、`\n` 结尾的文本：
 
 | 方向 | 命令 | 说明 |
 | --- | --- | --- |
-| 主机 → 固件 | `E <name> [ttl_ms]` | 切表情；ttl 到期回 neutral，省略或 0 表示保持 |
+| 主机 → 固件 | `E <name> [ttl_ms]` | 切表情；ttl 到期回 `^ ^`，省略或 0 表示保持 |
 | | `B <0\|1>` | 强制不眨眼 / 眨眼 |
 | | `PING`、`V` | 心跳、查版本 |
 | 固件 → 主机 | `@BOOT`、`@PONG`、`@V 1 cube`、`@ERR` | 以 `@` 开头，和 ESP_LOG 日志区分 |
@@ -133,7 +128,7 @@ python3 tools/cube_face.py dead         # 保持，直到下一条命令或主�
 
 - **`idf.py monitor` 和守护进程抢同一个串口**，烧录或看日志前先停掉守护进程。
 - 守护进程第一次打开端口时，CH340K 的 DTR/RTS 可能让板子复位一次（日志里会出现 `@BOOT`），之后不会再复位。
-- 固件 5 s 收不到命令就认为主机掉线、回到演示轮播；守护进程会对「无 ttl」的保持型表情每 3 s 重发一次，所以模型长时间输出也不会掉回轮播。
+- 固件 5 s 收不到命令就认为主机掉线、回到 `⌣ ⌣`；守护进程会对「无 ttl」的保持型表情每 3 s 重发一次，所以模型长时间输出也不会掉回默认脸。
 - UART0 同时是 console，**不要**在固件里调用 `uart_param_config`：C2 + 26 MHz 下它按 40 MHz APB 算分频，实际速率和 console 对不上，日志会全乱码。沿用 console 的 74880 即可（IDF 在 `esp_system/Kconfig` 里为这个组合写死了 74880，且该选项没有 prompt，`sdkconfig.defaults` 改不动）。
 
 ## 开发环境
