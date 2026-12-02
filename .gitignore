@@ -23,3 +23,7 @@ dependencies.lock
 *.swp
 *~
 .DS_Store
+
+# Python
+__pycache__/
+*.pyc

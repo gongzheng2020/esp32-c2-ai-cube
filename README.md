@@ -31,7 +31,7 @@
 | OLED SSD1306 128x64 | I2C（硬件 I2C0） | SDA=GPIO5，SCL=GPIO4 | 0x3C |
 | MPU6500 六轴 | I2C（GPIO 模拟） | SDA=GPIO18，SCL=GPIO10 | 0x69（AD0 接 3V3） |
 | QMC5883L 磁力计 | 与 MPU6500 同总线 | 同上 | 0x0D |
-| 调试串口 | UART0 → CH340 | TX=GPIO20，RX=GPIO19 | 115200 |
+| 调试串口 | UART0 → CH340 | TX=GPIO20，RX=GPIO19 | 74880 |
 | 蜂鸣器 | GPIO（经 S8050） | P1 | - |
 | 电池采样 | ADC | P0 | - |
 
@@ -63,9 +63,14 @@ firmware/
 └── main/
     ├── CMakeLists.txt
     ├── main.c           # app_main：表情调度 + 30 fps 渲染循环
+    ├── face_link.c/.h   # UART0 收主机表情命令（极简行协议）
     ├── robot_face.c/.h  # 表情绘制（矢量线条）
     ├── ssd1306.c/.h     # SSD1306 驱动、帧缓冲、画线、5x7 文字
     └── mpu6500.c/.h     # 软件 I2C + MPU6500 初始化与读数
+
+tools/
+├── cube_daemon.py       # 常驻进程：持有串口 + 本地 socket
+└── cube_face.py         # hook 调用的瘦客户端
 ```
 
 ### 实现要点
@@ -78,6 +83,58 @@ firmware/
   - `0`：自动模式，每 2.5 s 切换、定期眨眼
 - 自动模式下倾角超过 0.6 rad（约 34°）时临时切到惊讶脸，松手后恢复
 - 软件 I2C 初始化前做一次总线恢复（9 个时钟 + STOP），避免从机拉住 SDA
+
+### 接入 CodeBuddy（表情联动）
+
+固件通过 UART0 接收表情命令，仓库里的 hooks 把 CodeBuddy 的工作阶段映射成不同的脸：
+
+```
+CodeBuddy hook → tools/cube_face.py → /tmp/cube.sock → tools/cube_daemon.py → UART0 74880 → cube
+```
+
+1. 启动守护进程（持有串口，断线自动重连；hook 只往 socket 写一行就返回，不会拖慢工具调用）：
+
+```bash
+python3 tools/cube_daemon.py
+# 默认 /dev/ttyUSB0、74880、/tmp/cube.sock，可用 --port/--baud/--socket 覆盖
+```
+
+2. 手动试一下：
+
+```bash
+python3 tools/cube_face.py happy 2000   # 2 s 后回落 neutral
+python3 tools/cube_face.py dead         # 保持，直到下一条命令或主机 5 s 无命令
+```
+
+3. hooks 配置在项目级 `.codebuddy/settings.json`，重开 CodeBuddy 后生效：
+
+| 事件 | 表情 |
+| --- | --- |
+| `SessionStart` | neutral |
+| `UserPromptSubmit`、`PreToolUse` Read/Grep | squint（思考） |
+| `PreToolUse` Bash | dizzy |
+| `PreToolUse` Edit/Write | happy |
+| `PreToolUse` Task/WebFetch/WebSearch | left |
+| `Notification` permission_prompt | surprised，15 s |
+| `Stop` | laugh，3 s |
+| `PreCompact` | dizzy，3 s |
+| `SessionEnd`、`Notification` idle_prompt | neutral，然后回演示轮播 |
+
+协议是一行一条、`\n` 结尾的文本：
+
+| 方向 | 命令 | 说明 |
+| --- | --- | --- |
+| 主机 → 固件 | `E <name> [ttl_ms]` | 切表情；ttl 到期回 neutral，省略或 0 表示保持 |
+| | `B <0\|1>` | 强制不眨眼 / 眨眼 |
+| | `PING`、`V` | 心跳、查版本 |
+| 固件 → 主机 | `@BOOT`、`@PONG`、`@V 1 cube`、`@ERR` | 以 `@` 开头，和 ESP_LOG 日志区分 |
+
+注意：
+
+- **`idf.py monitor` 和守护进程抢同一个串口**，烧录或看日志前先停掉守护进程。
+- 守护进程第一次打开端口时，CH340K 的 DTR/RTS 可能让板子复位一次（日志里会出现 `@BOOT`），之后不会再复位。
+- 固件 5 s 收不到命令就认为主机掉线、回到演示轮播；守护进程会对「无 ttl」的保持型表情每 3 s 重发一次，所以模型长时间输出也不会掉回轮播。
+- UART0 同时是 console，**不要**在固件里调用 `uart_param_config`：C2 + 26 MHz 下它按 40 MHz APB 算分频，实际速率和 console 对不上，日志会全乱码。沿用 console 的 74880 即可（IDF 在 `esp_system/Kconfig` 里为这个组合写死了 74880，且该选项没有 prompt，`sdkconfig.defaults` 改不动）。
 
 ## 开发环境
 
@@ -132,5 +189,6 @@ CONFIG_PARTITION_TABLE_SINGLE_APP=y  # 单 app 分区，OTA 时再改
 - [x] OLED 线框立方体（已由表情动画替代，代码见 git 历史）
 - [x] MPU6500 倾斜跟随
 - [x] 机器人表情动画（复刻自 `assets/codex-spritesheet-v6.webp`）
+- [x] 接入 CodeBuddy：按工作阶段切换表情
 - [ ] Wi-Fi / BLE
 - [ ] QMC5883L 偏航角（磁力计）

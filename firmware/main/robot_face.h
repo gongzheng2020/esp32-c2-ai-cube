@@ -22,3 +22,9 @@ typedef enum {
  * blink 为 true 时左眼变成一条横线，模拟眨眼。
  */
 void robot_face_draw(robot_expr_t expr, bool blink);
+
+/** 表情的串口名字（"neutral"、"happy"……），用于日志和主机命令 */
+const char *robot_expr_name(robot_expr_t expr);
+
+/** 按名字查表情，未知名字返回 false 且不修改 *out */
+bool robot_expr_parse(const char *name, robot_expr_t *out);

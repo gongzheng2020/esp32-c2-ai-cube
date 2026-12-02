@@ -1,6 +1,13 @@
 #include "robot_face.h"
 
+#include <string.h>
+
 #include "ssd1306.h"
+
+static const char *k_expr_names[ROBOT_EXPR_COUNT] = {
+    "neutral", "happy", "laugh", "smug", "left",
+    "squint", "surprised", "dead", "dizzy",
+};
 
 // 左右符号中心：尽量贴边，眼距拉满
 #define LX 23
@@ -153,4 +160,23 @@ void robot_face_draw(robot_expr_t expr, bool blink)
     default:
         break;
     }
+}
+
+const char *robot_expr_name(robot_expr_t expr)
+{
+    if (expr < 0 || expr >= ROBOT_EXPR_COUNT) {
+        return "unknown";
+    }
+    return k_expr_names[expr];
+}
+
+bool robot_expr_parse(const char *name, robot_expr_t *out)
+{
+    for (int i = 0; i < ROBOT_EXPR_COUNT; i++) {
+        if (strcmp(name, k_expr_names[i]) == 0) {
+            *out = (robot_expr_t)i;
+            return true;
+        }
+    }
+    return false;
 }

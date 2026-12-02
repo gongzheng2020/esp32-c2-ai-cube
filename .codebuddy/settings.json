@@ -1,0 +1,79 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python3 \"$CODEBUDDY_PROJECT_DIR\"/tools/cube_face.py neutral", "timeout": 3 }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python3 \"$CODEBUDDY_PROJECT_DIR\"/tools/cube_face.py squint", "timeout": 3 }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "python3 \"$CODEBUDDY_PROJECT_DIR\"/tools/cube_face.py dizzy", "timeout": 3 }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|NotebookEdit",
+        "hooks": [
+          { "type": "command", "command": "python3 \"$CODEBUDDY_PROJECT_DIR\"/tools/cube_face.py happy", "timeout": 3 }
+        ]
+      },
+      {
+        "matcher": "Read|Grep|Glob",
+        "hooks": [
+          { "type": "command", "command": "python3 \"$CODEBUDDY_PROJECT_DIR\"/tools/cube_face.py squint", "timeout": 3 }
+        ]
+      },
+      {
+        "matcher": "Task|WebFetch|WebSearch",
+        "hooks": [
+          { "type": "command", "command": "python3 \"$CODEBUDDY_PROJECT_DIR\"/tools/cube_face.py left", "timeout": 3 }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": "permission_prompt",
+        "hooks": [
+          { "type": "command", "command": "python3 \"$CODEBUDDY_PROJECT_DIR\"/tools/cube_face.py surprised 15000", "timeout": 3 }
+        ]
+      },
+      {
+        "matcher": "idle_prompt",
+        "hooks": [
+          { "type": "command", "command": "python3 \"$CODEBUDDY_PROJECT_DIR\"/tools/cube_face.py neutral 1500", "timeout": 3 }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python3 \"$CODEBUDDY_PROJECT_DIR\"/tools/cube_face.py dizzy 3000", "timeout": 3 }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python3 \"$CODEBUDDY_PROJECT_DIR\"/tools/cube_face.py laugh 3000", "timeout": 3 }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python3 \"$CODEBUDDY_PROJECT_DIR\"/tools/cube_face.py neutral 1000", "timeout": 3 }
+        ]
+      }
+    ]
+  }
+}

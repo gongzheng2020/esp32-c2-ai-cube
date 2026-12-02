@@ -8,3 +8,7 @@ CONFIG_PARTITION_TABLE_SINGLE_APP=y
 
 CONFIG_XTAL_FREQ_26=y
 CONFIG_XTAL_FREQ=26
+
+# UART0 同时做 console 和主机控制通道。C2 + 26 MHz 晶振时 IDF 把 console
+# 固定成 74880（ROM 也按这个速率打印，见 esp_system/Kconfig），这个选项没有
+# prompt，defaults 改不动；主机侧 tools/cube_daemon.py 必须用同一波特率。
