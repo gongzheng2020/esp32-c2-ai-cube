@@ -62,6 +62,14 @@ if ! "$PY_BIN" -c 'import serial' >/dev/null 2>&1; then
     fi
 fi
 
+# BLE 是可选通道：装不上不影响串口，doctor 会给出提示
+if ! "$PY_BIN" -c 'import bleak' >/dev/null 2>&1; then
+    say "未找到 bleak（BLE 通道需要），尝试安装到用户目录 ..."
+    if ! "$PY_BIN" -m pip install --user 'bleak>=0.21,<1'; then
+        warn "bleak 安装失败：只启用串口通道"
+    fi
+fi
+
 # --- hooks 合并（安装/卸载共用） -----------------------------------------
 
 merge_hooks() {
@@ -192,7 +200,7 @@ PY
 
 if [ "$MODE" = "install" ]; then
     mkdir -p "$DATA_DIR" "$BIN_DIR" "$(dirname "$SETTINGS")"
-    for name in cube_link.py cube_daemon.py cube_face.py; do
+    for name in cube_link.py cube_ble.py cube_daemon.py cube_face.py; do
         if [ ! -f "$SRC_DIR/$name" ]; then
             warn "源文件缺失：$SRC_DIR/$name"
             exit 1
@@ -244,7 +252,8 @@ else
         "$FACE" --stop >/dev/null 2>&1 || true
     fi
     merge_hooks
-    rm -f "$DATA_DIR/cube_link.py" "$DATA_DIR/cube_daemon.py" "$DATA_DIR/cube_face.py"
+    rm -f "$DATA_DIR/cube_link.py" "$DATA_DIR/cube_ble.py" \
+          "$DATA_DIR/cube_daemon.py" "$DATA_DIR/cube_face.py"
     if [ -d "$DATA_DIR/__pycache__" ]; then
         rm -f "$DATA_DIR/__pycache__"/*.pyc
         rmdir "$DATA_DIR/__pycache__" 2>/dev/null || true

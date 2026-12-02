@@ -18,6 +18,7 @@
 """
 
 import argparse
+import glob
 import json
 import os
 import socket
@@ -126,12 +127,34 @@ def run_doctor(socket_path):
 
     import cube_link
 
+    cube_ble = None
+    ble_ok = False
+    try:
+        import cube_ble
+
+        ble_ok = cube_ble.bleak_available()
+    except ImportError:
+        pass
+
+    if ble_ok:
+        print("bleak    %s" % cube_ble.bleak_version())
+        adapters = sorted(
+            os.path.basename(p) for p in glob.glob("/sys/class/bluetooth/hci*")
+            if ":" not in os.path.basename(p))
+        print("adapter  %s" % (", ".join(adapters) if adapters else "none"))
+    else:
+        print("  [!!] BLE 不可用：python3 -m pip install --user 'bleak>=0.21,<1'")
+
+    transport = os.environ.get("CUBE_TRANSPORT", "auto")
+    print("transport %s" % transport)
+
     forced = os.environ.get("CUBE_PORT")
     ports = [forced] if forced else cube_link.candidate_ports()
-    if not ports:
-        print("  [!!] 没找到 /dev/ttyUSB* 或 /dev/ttyACM*，检查 USB 线")
-        return 1
-    print("ports    %s" % " ".join(ports))
+    if transport != "ble":
+        if ports:
+            print("ports    %s" % " ".join(ports))
+        else:
+            print("  [--] 没找到 /dev/ttyUSB* 或 /dev/ttyACM*")
 
     reply = request(socket_path, "STATUS")
     if reply is not None:
@@ -139,22 +162,49 @@ def run_doctor(socket_path):
         print("  %s" % reply)
         return 0 if reply.startswith("OK") else 1
 
-    print("daemon   not running，直接扫描：")
-    for path in ports:
-        print("  %s " % path, end="", flush=True)
-        print("... ", end="", flush=True)
-        ser, info = cube_link.handshake(path)
-        if info is None:
-            print("no")
-            continue
-        print(cube_link.format_identity(info))
-        try:
-            ser.close()
-        except OSError:
-            pass
-        return 0
+    if transport != "ble":
+        print("daemon   not running，扫描串口：")
+        for path in ports:
+            print("  %s ... " % path, end="", flush=True)
+            ser, info = cube_link.handshake(path)
+            if info is None:
+                print("no")
+                continue
+            print(cube_link.format_identity(info))
+            try:
+                ser.close()
+            except OSError:
+                pass
+            return 0
 
-    print("  [!!] 没有板子应答：确认固件在跑、串口权限正确、板子是 74880")
+    if transport != "serial" and ble_ok:
+        print("ble      扫描 AI-CUBE ...")
+        try:
+            found = cube_ble.scan_devices(3.0)
+        except Exception as exc:
+            print("  [!!] BLE 扫描失败：%s" % exc)
+            found = []
+        for name, addr, rssi in found:
+            print("  %s %s rssi=%s" % (name or "?", addr, rssi if rssi is not None else "?"))
+        if not found:
+            print("  [--] 没扫到 AI-CUBE")
+        else:
+            print("ble      连接并握手 ...")
+            dev = cube_ble.BleTransport(log=lambda msg: print("    " + msg))
+            dev.start()
+            try:
+                for _ in range(100):
+                    if dev.connected:
+                        break
+                    time.sleep(0.1)
+                if dev.connected:
+                    print("  [ok] %s  %s" % (dev.status(), dev.device or ""))
+                    return 0
+                print("  [!!] 扫到了但连不上，检查适配器/权限")
+            finally:
+                dev.close()
+
+    print("  [!!] 没有板子应答：检查固件、串口/BLE 权限和 CUBE_TRANSPORT")
     return 1
 
 
@@ -170,7 +220,8 @@ def main():
     parser.add_argument("--socket", default=DEFAULT_SOCKET)
     parser.add_argument("--strict", action="store_true", help="失败时打印原因并返回非 0")
     parser.add_argument("--status", action="store_true", help="打印守护进程与设备状态")
-    parser.add_argument("--doctor", action="store_true", help="自检部署（扫描 + 握手）")
+    parser.add_argument("--doctor", action="store_true",
+                        help="自检部署（依赖/串口/BLE 扫描与握手）")
     parser.add_argument("--stop", action="store_true", help="让守护进程退出")
     args = parser.parse_args()
 

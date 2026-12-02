@@ -4,8 +4,8 @@
 
 当前固件（`firmware/`）在 128x64 OLED 上绘制线框立方体，并根据板子倾斜实时转动。
 
-| 主板 | 模组板 |
-| --- | --- |
+| 主板                                       | 模组板                                    |
+| ------------------------------------------ | ----------------------------------------- |
 | ![主板](hardware/imgs/mother_board_3d.png) | ![模组板](hardware/imgs/imu_board_3d.png) |
 
 ## 硬件
@@ -17,23 +17,23 @@
 
 ### 主要参数
 
-| 项目 | 参数 |
-| --- | --- |
-| 芯片 | ESP8684H2（ESP32-C2），RISC-V 单核 120 MHz |
-| Flash | 2 MB，DIO，30 MHz |
-| 晶振 | **26 MHz**（不是默认的 40 MHz） |
-| 无线 | Wi-Fi 4 + BLE 5.0（无经典蓝牙） |
+| 项目  | 参数                                       |
+| ----- | ------------------------------------------ |
+| 芯片  | ESP8684H2（ESP32-C2），RISC-V 单核 120 MHz |
+| Flash | 2 MB，DIO，30 MHz                          |
+| 晶振  | **26 MHz**（不是默认的 40 MHz）      |
+| 无线  | Wi-Fi 4 + BLE 5.0（无经典蓝牙）            |
 
 ### 引脚与总线
 
-| 设备 | 接口 | 引脚 | 地址 |
-| --- | --- | --- | --- |
-| OLED SSD1306 128x64 | I2C（硬件 I2C0） | SDA=GPIO5，SCL=GPIO4 | 0x3C |
-| MPU6500 六轴 | I2C（GPIO 模拟） | SDA=GPIO18，SCL=GPIO10 | 0x69（AD0 接 3V3） |
-| QMC5883L 磁力计 | 与 MPU6500 同总线 | 同上 | 0x0D |
-| 调试串口 | UART0 → CH340 | TX=GPIO20，RX=GPIO19 | 74880 |
-| 蜂鸣器 | GPIO（经 S8050） | P1 | - |
-| 电池采样 | ADC | P0 | - |
+| 设备                | 接口              | 引脚                   | 地址               |
+| ------------------- | ----------------- | ---------------------- | ------------------ |
+| OLED SSD1306 128x64 | I2C（硬件 I2C0）  | SDA=GPIO5，SCL=GPIO4   | 0x3C               |
+| MPU6500 六轴        | I2C（GPIO 模拟）  | SDA=GPIO18，SCL=GPIO10 | 0x69（AD0 接 3V3） |
+| QMC5883L 磁力计     | 与 MPU6500 同总线 | 同上                   | 0x0D               |
+| 调试串口            | UART0 → CH340    | TX=GPIO20，RX=GPIO19   | 74880              |
+| 蜂鸣器              | GPIO（经 S8050）  | P1                     | -                  |
+| 电池采样            | ADC               | P0                     | -                  |
 
 模组板 12 针排针（从上到下）：
 
@@ -63,14 +63,16 @@ firmware/
 └── main/
     ├── CMakeLists.txt
     ├── main.c           # app_main：表情调度 + 30 fps 渲染循环
-    ├── face_link.c/.h   # UART0 收主机表情命令（极简行协议）
+    ├── face_link.c/.h   # UART0 / BLE 共用的行协议解析
+    ├── ble_link.c/.h    # BLE GATT 外设（NimBLE），透传同一套协议
     ├── robot_face.c/.h  # 表情绘制（矢量线条）
     ├── ssd1306.c/.h     # SSD1306 驱动、帧缓冲、画线、5x7 文字
     └── mpu6500.c/.h     # 软件 I2C + MPU6500 初始化与读数
 
 tools/
 ├── cube_link.py         # 串口扫描、安全打开、V 握手协议层
-├── cube_daemon.py       # 常驻进程：持有串口 + 本地 socket
+├── cube_ble.py          # BLE 传输层（bleak / BlueZ）
+├── cube_daemon.py       # 常驻进程：持有串口或 BLE + 本地 socket
 ├── cube_face.py         # hook 客户端，兼 --doctor/--status/--stop
 ├── install.sh           # 用户级安装 / 卸载
 └── requirements.txt
@@ -82,6 +84,7 @@ tools/
 - C2 只有 **一个硬件 I2C**，MPU6500 用 GPIO 模拟（每帧只读 6 字节，开销可忽略）
 - 表情按精灵图的几何重绘成矢量线条（3 px 粗），比直接缩小位图更适合 1-bit 屏
 - 表情只由主机状态决定，不再轮播、不眨眼、不受倾斜影响（IMU 仍初始化，留待以后用）
+- BLE 用 NimBLE 只开外设 + 广播角色；按当前 ATT MTU 分片 notify，主机按行重组
 - 软件 I2C 初始化前做一次总线恢复（9 个时钟 + STOP），避免从机拉住 SDA
 
 ### 接入 CodeBuddy（表情联动）
@@ -98,11 +101,12 @@ CodeBuddy hook → cube-face → /tmp/cube.sock → cube_daemon → UART0 74880 
 ./tools/install.sh
 ```
 
-脚本会检查 Python ≥ 3.7 和 pyserial（缺了会尝试 `pip install --user`），把三个
+脚本会检查 Python ≥ 3.7 和 pyserial（缺了会尝试 `pip install --user`），把四个
 Python 文件装到 `~/.local/share/ai-cube/`，命令入口写到 `~/.local/bin/cube-face`，
 再把 hooks **合并**进用户级 `~/.codebuddy/settings.json`（先备份为
 `settings.json.bak.<时间戳>`，只替换命令里带本包标记的条目）。装完重开 CodeBuddy
 即对所有项目生效；升级时重跑脚本，卸载用 `./tools/install.sh --uninstall`。
+BLE 需要 `bleak`（脚本会尝试安装，失败只影响 BLE，串口照常）。
 
 用户级和项目级 hooks 是**合并**执行的，两处都配会把每条命令触发两次；如果以前配过
 项目级 `.codebuddy/settings.json`，迁到全局后把它删掉（安装脚本会提示）。
@@ -119,6 +123,17 @@ CUBE_PORT=/dev/ttyUSB1 cube-face --doctor
 ```
 
 打开端口可能让板子复位一次（日志里出现 `@BOOT`），握手窗口会忽略启动日志并重发 `V`。
+
+#### 蓝牙（BLE）
+
+串口之外还有一条 BLE 通道，承载同一套文本协议。方块广播 `AI-CUBE-XXXX`，
+主机按 GATT Service UUID 扫描并连接；**不配对、不加密**，附近的人都能连上改表情。
+
+- `CUBE_TRANSPORT=auto`（默认）：串口能握手就用串口，串口不可用时自动连 BLE；
+  当前通道失效会切到另一条，但重新插上 USB 不会立刻从 BLE 切回串口，等 BLE 断开后才会
+- `CUBE_TRANSPORT=serial` / `ble`：强制单通道；`CUBE_BLE_ADDR=<地址>` 固定某台方块
+- BLE 只用于运行时控制，烧录和看日志仍然走串口
+- 连上后 `cube-face --status` 会显示 `transport=ble`、BLE 地址和 MTU
 
 #### 自检与日常命令
 
@@ -138,23 +153,23 @@ hook 只往 socket 写一行就返回，不会拖慢工具调用。
 
 四类状态：
 
-| 状态 | 表情 | 触发 |
-| --- | --- | --- |
-| 未连接 / 没有主机命令 | `⌣ ⌣`（laugh） | 固件默认脸、`SessionEnd` |
-| 工作中 | `> <`、`> _`、`> <`、`_ <` 循环 | `UserPromptSubmit`、`PreToolUse`、`PreCompact`、`PostCompact` |
-| 完成 / 无动作 | `^ ^`（happy） | `Stop`、`SubagentStop`、`SessionStart`、`Notification` idle_prompt |
-| 提问 / 错误 | `x x`（dead） | `Notification` permission_prompt、`PreToolUse` AskUserQuestion |
+| 状态                  | 表情                                    | 触发                                                                       |
+| --------------------- | --------------------------------------- | -------------------------------------------------------------------------- |
+| 未连接 / 没有主机命令 | `⌣ ⌣`（laugh）                      | 固件默认脸、`SessionEnd`                                                 |
+| 工作中                | `> <`、`> _`、`> <`、`_ <` 循环 | `UserPromptSubmit`、`PreToolUse`、`PreCompact`、`PostCompact`      |
+| 完成 / 无动作         | `^ ^`（happy）                        | `Stop`、`SubagentStop`、`SessionStart`、`Notification` idle_prompt |
+| 提问 / 错误           | `x x`（dead）                         | `Notification` permission_prompt、`PreToolUse` AskUserQuestion         |
 
 `cube-face work` 只是发一条 `E work`，表情序列由固件按固定间隔（`main.c` 的 `WORK_FACE_MS`，默认 1000 ms）自己播放，和 hook 触发频率无关。`PreToolUse` 统一用 `--auto` 读 hook JSON，遇到 `AskUserQuestion` 才切 `x x`。
 
-协议是一行一条、`\n` 结尾的文本：
+协议是一行一条、`\n` 结尾的文本，串口和 BLE 完全一致：
 
-| 方向 | 命令 | 说明 |
-| --- | --- | --- |
-| 主机 → 固件 | `E <name> [ttl_ms]` | 切表情；ttl 到期回 `^ ^`，省略或 0 表示保持 |
-| | `E work` | 进入工作模式，固件按 `WORK_FACE_MS` 轮换三张脸（忽略 ttl） |
-| | `B <0\|1>` | 强制不眨眼 / 眨眼 |
-| | `PING`、`V` | 心跳、查版本 |
+| 方向         | 命令                                                | 说明                                                                 |
+| ------------ | --------------------------------------------------- | -------------------------------------------------------------------- |
+| 主机 → 固件 | `E <name> [ttl_ms]`                               | 切表情；ttl 到期回 `^ ^`，省略或 0 表示保持                        |
+|              | `E work`                                          | 进入工作模式，固件按 `WORK_FACE_MS` 轮换三张脸（忽略 ttl）         |
+|              | `B <0\|1>`                                         | 强制不眨眼 / 眨眼                                                    |
+|              | `PING`、`V`                                     | 心跳、查版本                                                         |
 | 固件 → 主机 | `@BOOT`、`@PONG`、`@V 2 cube <mac>`、`@ERR` | 以 `@` 开头，和 ESP_LOG 日志区分；主机也兼容旧固件的 `@V 1 cube` |
 
 注意：
@@ -162,6 +177,7 @@ hook 只往 socket 写一行就返回，不会拖慢工具调用。
 - **`idf.py monitor` 和守护进程抢同一个串口**，烧录或看日志前先 `cube-face --stop`。
 - 首次打开端口时 CH340K 的 DTR/RTS 可能让板子复位一次，之后不会；`--doctor` 直连扫描也会这样。
 - 固件 5 s 收不到命令就认为主机掉线、回到 `⌣ ⌣`；守护进程会对「无 ttl」的保持型表情每 3 s 重发一次，所以模型长时间输出也不会掉回默认脸。
+- BLE 是开放读写，没有配对和鉴权；它只适合自己桌面上的设备，别当成安全通道。
 - UART0 同时是 console，**不要**在固件里调用 `uart_param_config`：C2 + 26 MHz 下它按 40 MHz APB 算分频，实际速率和 console 对不上，日志会全乱码。沿用 console 的 74880 即可（IDF 在 `esp_system/Kconfig` 里为这个组合写死了 74880，且该选项没有 prompt，`sdkconfig.defaults` 改不动）。
 
 ## 开发环境
@@ -209,14 +225,15 @@ CONFIG_PARTITION_TABLE_SINGLE_APP=y  # 单 app 分区，OTA 时再改
 
 - 系统 pip 指向清华镜像，镜像里没有 `esptool`，重装 IDF 时要加
   `PIP_INDEX_URL=https://pypi.org/simple`，否则 `install.sh` 会卡住。
+- 开 BLE 后 app 约 420 KB，1 MB 分区仍有余量；以后加 OTA 需要重新分区。
 - 重新生成 `sdkconfig` 后请核对晶振和 Flash 配置是否仍为 26 MHz / 2 MB。
 - IMU 那条总线在原理图上**没有外部上拉电阻**，依靠芯片内部上拉（约 45 kΩ）工作；长期稳定性建议补 4.7k~10k 上拉到 3V3。
 
 ## 路线图
 
-- [x] OLED 线框立方体（已由表情动画替代，代码见 git 历史）
-- [x] MPU6500 倾斜跟随
-- [x] 机器人表情动画（复刻自 `assets/codex-spritesheet-v6.webp`）
-- [x] 接入 CodeBuddy：按工作阶段切换表情
-- [ ] Wi-Fi / BLE
+- [X] OLED 线框立方体（已由表情动画替代，代码见 git 历史）
+- [X] MPU6500 倾斜跟随
+- [X] 机器人表情动画（复刻自 `assets/codex-spritesheet-v6.webp`）
+- [X] 接入 CodeBuddy：按工作阶段切换表情
+- [X] Wi-Fi / BLE
 - [ ] QMC5883L 偏航角（磁力计）

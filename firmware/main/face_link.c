@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "ble_link.h"
 #include "driver/uart.h"
 #include "esp_log.h"
 #include "esp_mac.h"
@@ -36,6 +37,7 @@ static bool s_has_pending;
 static void reply(const char *text)
 {
     uart_write_bytes(UART_NUM_0, text, strlen(text));
+    ble_link_notify_line(text);
 }
 
 // MAC 从 efuse 读，不依赖 Wi-Fi 初始化；读不到时退回旧格式，主机仍能识别
@@ -125,13 +127,11 @@ bool face_link_init(void)
     return true;
 }
 
-bool face_link_poll(face_cmd_t *out)
+// UART 和 BLE 共用：逐字节拼行，完整行交给 handle_line
+static void feed_bytes(const uint8_t *data, int n)
 {
-    uint8_t buf[32];
-    int n = uart_read_bytes(UART_NUM_0, buf, sizeof(buf), 0);
-
     for (int i = 0; i < n; i++) {
-        char c = (char)buf[i];
+        char c = (char)data[i];
         if (c == '\n' || c == '\r') {
             if (s_len > 0) {
                 s_line[s_len] = '\0';
@@ -146,6 +146,21 @@ bool face_link_poll(face_cmd_t *out)
             continue;
         }
         s_line[s_len++] = c;
+    }
+}
+
+bool face_link_poll(face_cmd_t *out)
+{
+    uint8_t buf[32];
+
+    int n = uart_read_bytes(UART_NUM_0, buf, sizeof(buf), 0);
+    if (n > 0) {
+        feed_bytes(buf, n);
+    }
+
+    int m = ble_link_read(buf, sizeof(buf));
+    if (m > 0) {
+        feed_bytes(buf, m);
     }
 
     if (!s_has_pending) {

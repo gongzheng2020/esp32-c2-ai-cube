@@ -6,8 +6,10 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "nvs_flash.h"
 
 #include "face_link.h"
+#include "ble_link.h"
 #include "mpu6500.h"
 #include "robot_face.h"
 #include "ssd1306.h"
@@ -38,6 +40,16 @@ static const char *TAG = "cube";
 
 void app_main(void)
 {
+    // BLE 的 RF 校准数据存在 NVS 里，没有它每次开机都会重新做全量校准
+    esp_err_t nvs_err = nvs_flash_init();
+    if (nvs_err == ESP_ERR_NVS_NO_FREE_PAGES || nvs_err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        nvs_flash_erase();
+        nvs_err = nvs_flash_init();
+    }
+    if (nvs_err != ESP_OK) {
+        ESP_LOGW(TAG, "nvs init failed: %s", esp_err_to_name(nvs_err));
+    }
+
     bool oled_ok = ssd1306_init(OLED_ADDR, OLED_SDA, OLED_SCL, 400000) == ESP_OK;
     if (!oled_ok) {
         ESP_LOGE(TAG, "oled init failed");
@@ -53,6 +65,11 @@ void app_main(void)
     bool link_ok = face_link_init();
     if (!link_ok) {
         ESP_LOGW(TAG, "no host link, idle face only");
+    }
+
+    // BLE 是串口之外的备用通道；初始化失败不影响串口和表情
+    if (!ble_link_init()) {
+        ESP_LOGW(TAG, "ble init failed, serial only");
     }
 
     int64_t next_frame = esp_timer_get_time();
