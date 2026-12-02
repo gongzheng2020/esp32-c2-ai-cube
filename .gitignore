@@ -1,0 +1,25 @@
+# ESP-IDF 构建产物
+build/
+*.elf
+*.bin
+*.map
+*.o
+*.a
+*.d
+*.su
+
+# 本地生成的配置（以 sdkconfig.defaults 为准）
+sdkconfig
+sdkconfig.old
+sdkconfig.ci
+
+# 组件管理与依赖锁定
+managed_components/
+dependencies.lock
+
+# 编辑器与系统
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
