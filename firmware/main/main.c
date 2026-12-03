@@ -1,5 +1,7 @@
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "esp_err.h"
 #include "esp_log.h"
@@ -36,7 +38,22 @@ static const robot_expr_t k_work_faces[] = {
 };
 #define WORK_FACES_LEN (sizeof(k_work_faces) / sizeof(k_work_faces[0]))
 
+// 静止检测：10 Hz 读加速度，连续 DIM_IDLE_US 没动就把屏幕调暗
+#define IMU_SAMPLE_US 100000LL
+#define DIM_IDLE_US (30LL * 1000 * 1000)
+// 相邻两次采样的三轴变化量之和超过这个值就算动了（约 5° 倾斜）
+#define MOTION_DELTA_G 0.08f
+// 连续这么多次超阈值才算真的移动，滤掉软件 I2C 的偶发坏样本
+#define MOTION_CONFIRM 3
+// IMU 连续这么久读不到就认为不可用，不再自动调暗，避免黑屏后无法唤醒
+#define IMU_STALE_US (1500000LL)
+
 static const char *TAG = "cube";
+
+static float accel_delta(const float a[3], const float b[3])
+{
+    return fabsf(a[0] - b[0]) + fabsf(a[1] - b[1]) + fabsf(a[2] - b[2]);
+}
 
 void app_main(void)
 {
@@ -74,6 +91,15 @@ void app_main(void)
 
     int64_t next_frame = esp_timer_get_time();
 
+    // 静止检测状态。last_motion 从开机算起，所以开机静止 30 s 也会变暗
+    int64_t next_imu = esp_timer_get_time();
+    float accel_prev[3] = {0};
+    bool have_prev = false;
+    int64_t last_motion = next_imu;
+    int64_t last_imu_ok = 0;
+    int motion_score = 0;
+    bool dimmed = false;
+
     // 外部控制状态：主机命令优先，超时回到默认脸（视为未连接）
     bool ext_active = false;
     bool ext_work = false;
@@ -97,6 +123,40 @@ void app_main(void)
         next_frame += 33000; // 30 fps
         if (now - next_frame > 100000) {
             next_frame = now + 33000;
+        }
+
+        // IMU 采样只在主循环里做，软件 I2C 一次约 1~2 ms，不能进刷新路径
+        if (imu_ok && now >= next_imu) {
+            next_imu += IMU_SAMPLE_US;
+            if (now - next_imu > 500000) {
+                next_imu = now + IMU_SAMPLE_US;
+            }
+            float a[3];
+            if (mpu6500_read_accel(a)) {
+                last_imu_ok = now;
+                if (have_prev) {
+                    float d = accel_delta(accel_prev, a);
+                    if (d > MOTION_DELTA_G) {
+                        if (++motion_score >= MOTION_CONFIRM) {
+                            last_motion = now;
+                            motion_score = 0;
+                        }
+                    } else {
+                        motion_score = 0;
+                    }
+                }
+                memcpy(accel_prev, a, sizeof(accel_prev));
+                have_prev = true;
+            }
+        }
+
+        bool want_dim = imu_ok && now - last_imu_ok < IMU_STALE_US &&
+                        now - last_motion > DIM_IDLE_US;
+        if (oled_ok && want_dim != dimmed) {
+            dimmed = want_dim;
+            if (ssd1306_set_dim(dimmed) == ESP_OK) {
+                ESP_LOGI(TAG, "screen %s", dimmed ? "dimmed (still)" : "bright (motion)");
+            }
         }
 
         face_cmd_t cmd;

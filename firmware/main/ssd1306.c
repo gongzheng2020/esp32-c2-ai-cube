@@ -12,6 +12,14 @@
 #define HEIGHT 64
 #define PAGES (HEIGHT / 8)
 
+// 实测这块屏的驱动芯片会 ACK 但忽略 0x81（对比度）命令：设成 0x00 亮度也不变。
+// 真正有效的是模拟档位——0xD9 预充电和 0xDB VCOMH，取低值能明显变暗并省电。
+#define SSD1306_CONTRAST_UNUSED 0x1F // 只对标准 SSD1306 有效，本模块无效
+#define SSD1306_PRECHARGE_BRIGHT 0xF1 // 亮档预充电
+#define SSD1306_VCOMH_BRIGHT 0x40     // 亮档 VCOMH（约 0.83×Vcc）
+#define SSD1306_PRECHARGE_DIM 0x22    // 暗档预充电，0x22 是芯片默认
+#define SSD1306_VCOMH_DIM 0x00        // 暗档 VCOMH（约 0.65×Vcc）
+
 static const char *TAG = "ssd1306";
 
 static i2c_master_bus_handle_t s_bus;
@@ -30,13 +38,13 @@ static const uint8_t k_init_cmds[] = {
     0xA1,       // segment remap
     0xC8,       // COM scan dec
     0xDA, 0x12, // COM pins
-    0x81, 0xCF, // contrast
-    0xD9, 0xF1, // pre-charge
-    0xDB, 0x40, // VCOMH
+    0xD9, SSD1306_PRECHARGE_BRIGHT, // pre-charge，低 = 暗
+    0xDB, SSD1306_VCOMH_BRIGHT,     // VCOMH，低 = 暗
     0xA4,       // resume from RAM
     0xA6,       // normal (not inverted)
     0x2E,       // no scroll
     0xAF,       // display on
+    0x81, SSD1306_CONTRAST_UNUSED, // contrast（本模块忽略，留作兼容）
 };
 
 static esp_err_t send_cmds(const uint8_t *cmds, size_t len)
@@ -108,6 +116,18 @@ esp_err_t ssd1306_init(uint8_t addr, int sda_gpio, int scl_gpio, uint32_t hz)
 bool ssd1306_ready(void)
 {
     return s_ready;
+}
+
+esp_err_t ssd1306_set_dim(bool dim)
+{
+    if (s_dev == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const uint8_t cmd[] = {
+        0xD9, dim ? SSD1306_PRECHARGE_DIM : SSD1306_PRECHARGE_BRIGHT,
+        0xDB, dim ? SSD1306_VCOMH_DIM : SSD1306_VCOMH_BRIGHT,
+    };
+    return send_cmds(cmd, sizeof(cmd));
 }
 
 void ssd1306_clear(void)
